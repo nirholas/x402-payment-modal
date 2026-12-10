@@ -4,28 +4,35 @@ Operating notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and ot
 
 ## What this repository is
 
-The complete drop-in checkout for any x402 paid endpoint - wallet connect, sign, settle, receipt.
+`@three-ws/x402-payment-modal`: a drop-in browser checkout for x402 paid endpoints. It turns an HTTP `402 Payment Required` response into a wallet payment (Solana and EVM) and returns the paid result. The package has three parts: a dependency-free browser client, a Solana checkout server adapter, and a React wrapper.
 
 - Source: https://github.com/nirholas/x402-payment-modal
-- Primary language: JavaScript
-- License: Other (see the LICENSE file)
+- npm: https://www.npmjs.com/package/@three-ws/x402-payment-modal
+- Language: JavaScript (ES modules), hand-written `.d.ts` types
+- License: proprietary, all rights reserved (see the LICENSE file)
 
 ## Repository layout
 
-- `docs/`
-- `examples/`
-- `react/`
-- `server/`
-- `src/`
-- `test/`
-- `types/`
-- `README.md`
-- `LICENSE`
-- `CONTRIBUTING.md`
-- `CHANGELOG.md`
-- `package.json`
+- `src/index.js`: the whole browser client (modal UI, wallet discovery, the 402, sign, settle flow, SIWX, spending caps). No runtime dependencies; the Solana and hashing helpers are loaded from a CDN only when a payment is attempted.
+- `server/checkout.js`: framework-agnostic Solana checkout (`prepareSolanaCheckout`, `encodeX402Payment`, `handleCheckout`, `solanaAccept`). `server/express.js` and `server/vercel.js` are thin adapters over it.
+- `react/index.js`: `X402Button` and `useX402`; imports the browser core on first use so it is safe under server rendering.
+- `types/`: type declarations for the client and the server subpaths.
+- `build.mjs`: esbuild script that writes `dist/x402.js` and `dist/x402.min.js` (`dist/` is gitignored and built on publish).
+- `test/`: `node:test` suites. `client.test.js` covers the browser entry (and drives a real Chromium against a real 402 response when Playwright is installed, otherwise that part is skipped); `server.test.js` covers the checkout logic offline; `token2022.integration.test.js` needs a Solana RPC and is skipped without one.
+- `docs/`, `examples/`, `TUTORIAL.md`: the guides and runnable samples the README links to.
+- `plugins/x402-payment-modal-kit/`: a Claude Code plugin with an integration skill for this package.
 
-Tests live in `test/`. Add or update a test next to the code you change.
+Add or update a test next to the code you change.
+
+## Facts that are easy to get wrong
+
+- The source here is version 1.3.0. The newest npm build is 1.2.1 and is published from a different copy of the code, with different defaults: npm sets `brand` to three.ws and a default `builderCode`; this source defaults both to empty. Do not "fix" one to match the other without being asked.
+- `VERSION` in `src/index.js` and `version` in `package.json` must match; a test enforces it.
+- The server adapter is Solana only. EVM payments are signed entirely in the browser with EIP-3009 and never touch it.
+- `X-PAYMENT-RESPONSE` comes from the paid endpoint. Anything read from it is untrusted and must be validated and escaped before it reaches the DOM.
+- The client cannot prove settlement. Verification and settlement belong to the paid endpoint or its facilitator.
+- Spending caps are a browser-side guardrail, not a security boundary.
+- Do not publish to npm or push a `v*` tag; releases are the owner's call.
 
 ## Setup
 
@@ -40,7 +47,7 @@ npm install
 | build | `npm run build` |
 | test | `npm test` |
 
-Run the test and lint commands above before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of silently skipping it.
+Run the build and test commands above before you consider a change finished (the browser test loads `dist/x402.min.js` when it exists, so rebuild before testing). If a command fails on code you did not touch, say so in your report instead of silently skipping it.
 
 ## Conventions
 
