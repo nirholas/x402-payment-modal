@@ -20,6 +20,11 @@ repository and not yet in a published package.
 
 ### Fixed
 
+- **`pay({ endpoint, body })` without a `method` is sent as POST.** The docs
+  promised "GET, or POST when body is set", but only the HTML attribute path did
+  that. The programmatic call went out as GET with a body, which `fetch` refuses
+  before the endpoint is contacted, so the modal stopped at "Couldn't confirm
+  the price". An explicit `method` still always wins.
 - **A merchant's "payment rejected" is no longer shown as the buyer cancelling.**
   Any error containing the word "reject" was reported as "cancelled in wallet",
   so a server-side verify failure looked like the buyer had backed out of a
