@@ -3,6 +3,60 @@
 All notable changes to `@three-ws/x402-payment-modal` are documented here. This
 project adheres to [Semantic Versioning](https://semver.org).
 
+## 1.3.0
+
+Source release. The newest build on npm is 1.2.1; the changes below are in this
+repository and not yet in a published package.
+
+### Security
+
+- **The receipt no longer trusts the merchant's transaction id.** The settlement
+  response (`X-PAYMENT-RESPONSE`) is supplied by the paid endpoint, and its
+  `transaction` field was written into the receipt's HTML and its explorer link
+  unescaped. A hostile endpoint could inject markup into the page hosting the
+  modal. The id is now checked against the two shapes the modal can pay on (a
+  Solana signature or an EVM transaction hash), linked only when it matches, and
+  HTML-escaped in every case.
+
+### Fixed
+
+- **A merchant's "payment rejected" is no longer shown as the buyer cancelling.**
+  Any error containing the word "reject" was reported as "cancelled in wallet",
+  so a server-side verify failure looked like the buyer had backed out of a
+  transaction they had just signed. Only a wallet's own refusal (EIP-1193 code
+  4001, `ACTION_REJECTED`, or the wallet's own phrasing) counts as a cancel now.
+
+### Changed
+
+- **Newer pinned crypto helpers.** The lazily loaded CDN modules moved to
+  `@solana/web3.js` 1.99.0 and `@noble/hashes` 2.4.0 (`sha3.js` entry), with
+  jsDelivr and unpkg fallbacks.
+
+### Added
+
+- **Client tests** (`test/client.test.js`): off-browser import, the exported
+  version, `configure` merging, the receipt escaping, and a real-browser run
+  against a real 402 challenge that is skipped when Playwright is not installed.
+
+## 1.2.1
+
+### Added
+
+- **`version` named export.** `import { version } from '@three-ws/x402-payment-modal'`
+  returns the library version, kept in lockstep with `package.json` by a test.
+
+### Fixed
+
+- **Importing the client entry off-browser no longer throws.** 1.2.0 read
+  `location.origin` at module scope, so SSR frameworks and test runners crashed
+  with `ReferenceError: location is not defined` on import. Every DOM and
+  `location` read is now guarded, and a test imports the entry under plain Node
+  to keep it that way.
+- **The npm tarball can no longer swallow `examples/*/node_modules`.** Running
+  `npm install` inside a shipped example before publishing used to balloon the
+  package from about 130 kB to 63 MB (4,600 extra files); the `files` manifest now
+  excludes nested `node_modules` and lockfiles explicitly.
+
 ## 1.2.0
 
 Hardening pass for scale and a UX/accessibility overhaul.

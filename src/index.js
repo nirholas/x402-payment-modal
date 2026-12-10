@@ -37,7 +37,10 @@
 // is configurable via `configure({...})` or `data-*` attributes on the script
 // tag — see CONFIG / configure() below and docs/api-reference.md.
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
+
+/** Library version. Kept in lockstep with package.json (see test/client.test.js). */
+export const version = VERSION;
 
 // ─────────────────────────────────────────────────────────── configuration ───
 // All host-specific knobs live here so the modal runs unchanged on any site.
@@ -74,22 +77,24 @@ const CONFIG = {
 	// at a self-hosted mirror to satisfy a strict Content-Security-Policy — your URL
 	// is always tried first.
 	esm: {
-		solanaWeb3: 'https://esm.sh/@solana/web3.js@1.95.3?bundle',
-		nobleHashesSha3: 'https://esm.sh/@noble/hashes@1.4.0/sha3?bundle',
+		solanaWeb3: 'https://esm.sh/@solana/web3.js@1.99.0?bundle',
+		nobleHashesSha3: 'https://esm.sh/@noble/hashes@2.4.0/sha3.js',
 	},
 };
 
 // Independent CDN fallbacks tried (in order, after the configured primary) if the
 // primary is slow or down. Three uncorrelated providers ≈ no single point of
 // failure for the dynamic crypto-helper import that the Solana path depends on.
+// Skypack no longer builds new releases, so its web3.js entry stays on the last
+// version it serves (1.95.3, API-compatible for the calls made here).
 const ESM_FALLBACKS = {
 	solanaWeb3: [
-		'https://cdn.jsdelivr.net/npm/@solana/web3.js@1.95.3/+esm',
+		'https://cdn.jsdelivr.net/npm/@solana/web3.js@1.99.0/+esm',
 		'https://cdn.skypack.dev/@solana/web3.js@1.95.3',
 	],
 	nobleHashesSha3: [
-		'https://cdn.jsdelivr.net/npm/@noble/hashes@1.4.0/sha3/+esm',
-		'https://cdn.skypack.dev/@noble/hashes@1.4.0/sha3',
+		'https://cdn.jsdelivr.net/npm/@noble/hashes@2.4.0/sha3.js/+esm',
+		'https://unpkg.com/@noble/hashes@2.4.0/sha3.js',
 	],
 };
 const ESM_IMPORT_TIMEOUT_MS = 12_000;
@@ -128,21 +133,22 @@ function checkoutBase() {
 // an endpoint re-enter it by signing a challenge instead of paying again. The
 // server advertises support by including `extensions['sign-in-with-x']` in the
 // 402 body; clients submit signed proofs via the `SIGN-IN-WITH-X` header. See
-// prompts/siwx/PLAN.md for the full architecture.
+// docs/siwx.md for the full architecture.
 const SIWX_HEADER = 'SIGN-IN-WITH-X';
 const SIWX_EXTENSION_KEY = 'sign-in-with-x';
 
 const ORIGIN = (() => {
-	// Resolve the origin that hosts this script — used as the API origin for
+	// Resolve the origin that hosts this script, used as the API origin for
 	// the prepare/encode helpers. Falls back to the merchant origin in same-
-	// origin mode.
+	// origin mode, and to '' off-browser: importing this module during SSR (or
+	// in a test runner) must never throw, so every DOM/location read is guarded.
 	try {
 		const script = document.currentScript;
 		if (script?.src) return new URL(script.src).origin;
 		const found = document.querySelector('script[src*="/x402.js"]');
 		if (found?.src) return new URL(found.src).origin;
 	} catch (_) {}
-	return location.origin;
+	return typeof location !== 'undefined' ? location.origin : '';
 })();
 
 // USDC EIP-3009 typed-data sig works against Base USDC at this address. The
@@ -245,6 +251,28 @@ function explorerUrl(net, tx) {
 	if (isSolanaNetwork(net)) return `https://solscan.io/tx/${tx}`;
 	const meta = EVM_NETWORKS[net];
 	return meta ? `${meta.explorer}${tx}` : null;
+}
+
+// ─────────────────────────────────────────────── receipt tx row ──────────
+// The settlement response (X-PAYMENT-RESPONSE) is supplied by the merchant, so
+// the transaction id is untrusted: it is validated against the two id shapes the
+// modal can pay on and HTML-escaped before it goes anywhere near innerHTML.
+// Solana signature (base58, 64 bytes encodes to 85-90 chars) or EVM tx hash.
+const SOLANA_SIG = /^[1-9A-HJ-NP-Za-km-z]{64,100}$/;
+const EVM_HASH = /^0x[0-9a-fA-F]{64}$/;
+
+export function isTxId(tx) {
+	return typeof tx === 'string' && (SOLANA_SIG.test(tx) || EVM_HASH.test(tx));
+}
+
+export function receiptTxRowHtml(transaction, explorer) {
+	if (typeof transaction !== 'string' || !transaction) return '';
+	const short = transaction.length > 14 ? `${transaction.slice(0, 8)}…${transaction.slice(-6)}` : transaction;
+	const linkable = isTxId(transaction) && typeof explorer === 'string' && /^https:\/\//.test(explorer);
+	const value = linkable
+		? `<a href="${escapeHtml(explorer)}" target="_blank" rel="noopener">${escapeHtml(short)} ↗</a>`
+		: escapeHtml(short);
+	return `<div class="x402-receipt-row"><span class="x402-k">tx</span><span class="x402-v">${value}</span></div>`;
 }
 
 function formatAmount(rawAtomics, decimals = 6) {
@@ -490,7 +518,7 @@ function base58encode(bytes) {
 let _evmChecksum = null;
 async function loadEvmChecksum() {
 	if (_evmChecksum) return _evmChecksum;
-	const sha3 = await importWithFallback(CONFIG.esm.nobleHashesSha3, ESM_FALLBACKS.nobleHashesSha3, '@noble/hashes/sha3');
+	const sha3 = await importWithFallback(CONFIG.esm.nobleHashesSha3, ESM_FALLBACKS.nobleHashesSha3, '@noble/hashes/sha3.js');
 	const keccak = sha3.keccak_256;
 	_evmChecksum = (addr) => {
 		const a = String(addr).toLowerCase().replace(/^0x/, '');
@@ -1391,8 +1419,7 @@ class CheckoutModal {
 				</div>
 			`;
 		} else {
-			const explorer = explorerUrl(payment?.network, payment?.transaction);
-			const txShort = payment?.transaction ? `${payment.transaction.slice(0, 8)}…${payment.transaction.slice(-6)}` : '—';
+			const explorer = isTxId(payment?.transaction) ? explorerUrl(payment?.network, payment.transaction) : null;
 			receiptHtml = `
 				<div class="x402-receipt">
 					<div class="x402-receipt-check">${ICONS.check}</div>
@@ -1405,13 +1432,7 @@ class CheckoutModal {
 						<span class="x402-k">payer</span>
 						<span class="x402-v">${escapeHtml(payment?.payer ? `${payment.payer.slice(0, 8)}…${payment.payer.slice(-6)}` : '—')}</span>
 					</div>
-					${
-						payment?.transaction
-							? `<div class="x402-receipt-row"><span class="x402-k">tx</span><span class="x402-v">${
-									explorer ? `<a href="${explorer}" target="_blank" rel="noopener">${txShort} ↗</a>` : txShort
-								}</span></div>`
-							: ''
-					}
+					${receiptTxRowHtml(payment?.transaction, explorer)}
 				</div>
 			`;
 		}
@@ -1883,7 +1904,17 @@ function retryAfterSeconds(res, result, fallback = 6) {
 function friendlyError(err) {
 	const msg = err?.shortMessage || err?.message || String(err);
 	// Trim ethers/viem long stacks, Phantom's RPC-error verbosity.
-	if (/user rejected|user denied|reject/i.test(msg)) return 'cancelled in wallet';
+	// Only a wallet's own refusal counts as a cancel: EIP-1193 code 4001, ethers'
+	// ACTION_REJECTED, or the phrasing wallets use for it. A bare /reject/ also
+	// matched the merchant's "payment rejected: <reason>", so a server-side verify
+	// failure was shown as the buyer cancelling a transaction they had just signed.
+	if (
+		err?.code === 4001 ||
+		err?.code === 'ACTION_REJECTED' ||
+		/user (rejected|denied|cancell?ed|declined)|(rejected|denied|cancell?ed) by (the )?user|^(transaction|request|signature) (was )?(rejected|declined|cancell?ed)/i.test(msg)
+	) {
+		return 'cancelled in wallet';
+	}
 	// Upstream throttles (e.g. a generator's create-prediction rate limit) often
 	// arrive as raw provider text that names the merchant's internal billing or
 	// credit state. Never relay that to the buyer: the payment isn't settled until
