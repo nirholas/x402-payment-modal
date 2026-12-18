@@ -1,96 +1,111 @@
-// Runnable Express server for @three-ws/x402-payment-modal.
+// Runnable x402 v2 seller for @three-ws/x402-payment-modal.
 //
 // What it does:
-//   1. Mounts the Solana checkout router at /api/x402-checkout. The browser
-//      modal posts here to build and settle Solana USDC transfers. (EVM
-//      payments sign in-browser and never hit this server.)
-//   2. Serves a trivial static page from ./public so you can click through the
-//      flow in a real browser.
-//   3. Exposes ONE demo paid endpoint, GET /api/paid/hello, that returns a
-//      correct x402 v2 challenge so you can see the 402 → pay loop end to end.
+//   1. Protects GET /api/paid/hello with @x402/express (the official x402 v2
+//      seller middleware): 402 + PAYMENT-REQUIRED until a PAYMENT-SIGNATURE
+//      verifies, then runs the handler, settles through the facilitator, and
+//      only releases the response once settlement succeeded (PAYMENT-RESPONSE).
+//   2. Mounts the Solana checkout router at /api/x402-checkout, which builds the
+//      SPL transfer the browser wallet signs. EVM payments never touch it.
+//   3. Serves ./public so you can click through the flow in a browser.
 //
-// Run:
-//   npm install
-//   SOLANA_RPC_URL="https://your-rpc" npm start
-//   open http://localhost:3000
+// Configuration (environment, nothing has a mainnet default):
+//   PAY_TO_EVM       0x… address that receives USDC on EVM_NETWORK
+//   PAY_TO_SOLANA    base58 address that receives USDC on SOLANA_NETWORK
+//                    (at least one of the two is required; the server refuses
+//                    to start without a payee)
+//   EVM_NETWORK      CAIP-2, default eip155:84532 (Base Sepolia). eip155:8453 = Base mainnet.
+//   SOLANA_NETWORK   CAIP-2, default devnet. solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp = mainnet.
+//   FACILITATOR_URL  default https://x402.org/facilitator (testnets only).
+//   SOLANA_RPC_URL   RPC used by the checkout router to build transactions.
+//   PRICE            default $0.01
+//
+//   PAY_TO_EVM=0xYourAddress npm start   → open http://localhost:3000
 
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { x402CheckoutRouter } from '@three-ws/x402-payment-modal/server/express';
-import { solanaAccept } from '@three-ws/x402-payment-modal/server';
+import { paymentMiddleware, x402ResourceServer } from '@x402/express';
+import { HTTPFacilitatorClient } from '@x402/core/server';
+import { ExactEvmScheme } from '@x402/evm/exact/server';
+import { ExactSvmScheme } from '@x402/svm/exact/server';
+// In this repo the router is imported from source. Copied out on its own, use
+// '@three-ws/x402-payment-modal/server/express' instead.
+import { x402CheckoutRouter } from '../../server/express.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const PORT = process.env.PORT || 3000;
+const SOLANA_DEVNET = 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1';
 
-// A public Solana mainnet RPC works for a quick try, but it is rate-limited.
-// Use a dedicated RPC (Helius, Triton, QuickNode, …) for anything real.
-const SOLANA_RPC_URL =
-  process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com';
+/**
+ * Build the seller app. Exported so the package's tests run the attack table
+ * against exactly this code.
+ *
+ * @param {object} cfg
+ * @param {string} [cfg.payToEvm]
+ * @param {string} [cfg.payToSolana]
+ * @param {string} [cfg.evmNetwork]
+ * @param {string} [cfg.solanaNetwork]
+ * @param {string} [cfg.price]
+ * @param {object} cfg.facilitator   a FacilitatorClient (HTTPFacilitatorClient in production)
+ * @param {string} [cfg.solanaRpcUrl]
+ */
+export function createApp({ payToEvm, payToSolana, evmNetwork = 'eip155:84532', solanaNetwork = SOLANA_DEVNET, price = '$0.01', facilitator, solanaRpcUrl }) {
+	if (!payToEvm && !payToSolana) {
+		throw new Error('Set PAY_TO_EVM and/or PAY_TO_SOLANA: there is no default payee.');
+	}
+	if (payToEvm && !/^0x[0-9a-fA-F]{40}$/.test(payToEvm)) throw new Error('PAY_TO_EVM is not an EVM address');
+	if (payToSolana && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(payToSolana)) throw new Error('PAY_TO_SOLANA is not a Solana address');
 
-const app = express();
+	const server = new x402ResourceServer(facilitator);
+	const accepts = [];
+	if (payToEvm) {
+		server.register(evmNetwork, new ExactEvmScheme());
+		accepts.push({ scheme: 'exact', price, network: evmNetwork, payTo: payToEvm, maxTimeoutSeconds: 60 });
+	}
+	if (payToSolana) {
+		server.register(solanaNetwork, new ExactSvmScheme());
+		accepts.push({ scheme: 'exact', price, network: solanaNetwork, payTo: payToSolana, maxTimeoutSeconds: 60 });
+	}
 
-// Required by the checkout router — it reads JSON request bodies.
-app.use(express.json());
+	const app = express();
+	app.disable('x-powered-by');
 
-// The checkout endpoint the browser modal talks to for Solana payments.
-app.use('/api/x402-checkout', x402CheckoutRouter({ rpcUrl: SOLANA_RPC_URL }));
+	// Browsers can only pay a cross-origin seller that exposes PAYMENT-REQUIRED /
+	// PAYMENT-RESPONSE and allows PAYMENT-SIGNATURE.
+	app.use((req, res, next) => {
+		res.setHeader('Access-Control-Allow-Origin', '*');
+		res.setHeader('Access-Control-Allow-Headers', 'content-type, payment-signature');
+		res.setHeader('Access-Control-Expose-Headers', 'PAYMENT-REQUIRED, PAYMENT-RESPONSE');
+		if (req.method === 'OPTIONS') return res.status(204).end();
+		next();
+	});
 
-// ── Demo paid endpoint ─────────────────────────────────────────────────────
-//
-// A real x402 resource answers with HTTP 402 + a challenge until it receives a
-// valid X-PAYMENT header, then serves the content. Here we only implement the
-// challenge half so you can watch the modal react to a 402.
-//
-// IMPORTANT: verifying and settling the X-PAYMENT payload against an x402
-// facilitator is OUT OF SCOPE for this demo. In production you would verify the
-// payment proof (and idempotency) before returning 200. See the docs:
-// https://github.com/nirholas/x402-payment-modal/tree/main/docs
-//
-// Synthetic placeholders below — replace payTo / feePayer with YOUR addresses.
-const DEMO_PAY_TO = 'So11111111111111111111111111111111111111112'; // replace me
-const DEMO_FEE_PAYER = 'So11111111111111111111111111111111111111112'; // replace me
+	app.use('/api/x402-checkout', express.json(), x402CheckoutRouter({ rpcUrl: solanaRpcUrl, devnetRpcUrl: solanaRpcUrl }));
 
-app.get('/api/paid/hello', (req, res) => {
-  const hasPayment = Boolean(req.get('X-PAYMENT'));
+	app.use(
+		paymentMiddleware(
+			{
+				'GET /api/paid/hello': { accepts, description: 'A friendly hello, paid per call in USDC.', mimeType: 'application/json' },
+			},
+			server,
+		),
+	);
+	app.get('/api/paid/hello', (_req, res) => res.json({ message: 'Hello, thanks for paying!' }));
+	app.use('/modal', express.static(join(__dirname, '../../src')));
+	app.use(express.static(join(__dirname, 'public')));
+	return app;
+}
 
-  if (!hasPayment) {
-    // No payment yet → answer with the x402 v2 challenge. USDC is the default
-    // settlement asset. `solanaAccept` builds the spec-shaped accept entry.
-    const common = { payTo: DEMO_PAY_TO, feePayer: DEMO_FEE_PAYER, maxTimeoutSeconds: 60 };
-    const accepts = [
-      solanaAccept({ token: 'usdc', uiAmount: 0.01, ...common }), // $0.01 in USDC
-    ];
-    // OPTIONAL: offer a second SPL token so the modal shows a token picker and
-    // the buyer chooses which to pay in. Set ACCEPT_SECOND_TOKEN=three (or pass
-    // any explicit mint to solanaAccept) to enable it. USDC stays the default.
-    if (process.env.ACCEPT_SECOND_TOKEN) {
-      accepts.push(
-        solanaAccept({ token: process.env.ACCEPT_SECOND_TOKEN, uiAmount: 1000, ...common }),
-      );
-    }
-    return res.status(402).json({
-      x402Version: 2,
-      error: 'Payment required',
-      resource: {
-        url: `${req.protocol}://${req.get('host')}/api/paid/hello`,
-        description: 'A friendly hello — pay per call in USDC.',
-        mimeType: 'application/json',
-      },
-      accepts,
-    });
-  }
-
-  // A real implementation verifies the X-PAYMENT proof here before responding.
-  return res.json({ message: 'Hello — thanks for paying on Solana!' });
-});
-
-// Static demo page (examples/server-express/public/index.html).
-app.use(express.static(join(__dirname, 'public')));
-
-app.listen(PORT, () => {
-  console.log(`x402 checkout example running at http://localhost:${PORT}`);
-  console.log(`  checkout router  → /api/x402-checkout`);
-  console.log(`  demo paid route  → /api/paid/hello`);
-  console.log(`  Solana RPC       → ${SOLANA_RPC_URL}`);
-});
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	const app = createApp({
+		payToEvm: process.env.PAY_TO_EVM,
+		payToSolana: process.env.PAY_TO_SOLANA,
+		evmNetwork: process.env.EVM_NETWORK,
+		solanaNetwork: process.env.SOLANA_NETWORK,
+		price: process.env.PRICE,
+		solanaRpcUrl: process.env.SOLANA_RPC_URL,
+		facilitator: new HTTPFacilitatorClient({ url: process.env.FACILITATOR_URL || 'https://x402.org/facilitator' }),
+	});
+	const port = Number(process.env.PORT) || 3000;
+	app.listen(port, () => console.log(`x402 seller example on http://localhost:${port} (paid route GET /api/paid/hello)`));
+}

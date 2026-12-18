@@ -131,7 +131,11 @@ export function evmFacilitatorSigner(chain) {
 		async writeContract({ address, functionName, args }) {
 			if (functionName !== 'transferWithAuthorization') throw new Error(`unexpected write ${functionName}`);
 			const { from, nonce } = await contractAccepts(chain, address, args);
-			chain.usedNonces.add(`${from.toLowerCase()}:${nonce}`);
+			// The chain serializes transactions: re-check after the await so two
+			// concurrent settles of one authorization cannot both land.
+			const key = `${from.toLowerCase()}:${nonce}`;
+			if (chain.usedNonces.has(key)) throw new Error('execution reverted: authorization is used');
+			chain.usedNonces.add(key);
 			const hash = keccak256(toHex(`${from}:${nonce}`));
 			chain.broadcasts.push(hash);
 			return hash;
