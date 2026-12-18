@@ -3,6 +3,63 @@
 All notable changes to `@three-ws/x402-payment-modal` are documented here. This
 project adheres to [Semantic Versioning](https://semver.org).
 
+## 2.0.0 (unreleased)
+
+x402 v2 wire format and a payment-safety pass. Breaking for sellers that only
+speak x402 v1.
+
+### Fixed (protocol)
+
+- **The modal spoke x402 v1 headers.** It sent `X-PAYMENT` and read
+  `X-PAYMENT-RESPONSE`, with v1 `scheme`/`network` fields at the top of the
+  payload and a `resource` rebuilt from the page. It now sends
+  `PAYMENT-SIGNATURE`, reads `PAYMENT-RESPONSE`, puts the challenge entry
+  verbatim in `accepted` and echoes the challenge's `resource`. The challenge is
+  read from the `PAYMENT-REQUIRED` header first. v1 challenges are refused.
+- **Seller-chosen EIP-712 domains were signed blindly.** The domain name and
+  version came from the 402 (defaulting to "USD Coin"/"2" when missing), for any
+  asset on four chains. Payments are now limited to known USDC contracts (Base,
+  Arbitrum, Optimism, Base Sepolia, Solana mainnet/devnet) plus a host allowlist
+  (`configure({ assets })`), and `extra.name`/`extra.version` must equal the
+  on-chain values ("USD Coin"/"2" on mainnets, "USDC"/"2" on Base Sepolia).
+- **validBefore was unbounded** (now + the seller's `maxTimeoutSeconds`, default
+  600). Entries with `maxTimeoutSeconds` above 900 s are refused.
+- **`settlement_pending` was shown as an error with "Try again", which signed a
+  second payment.** It now shows the broadcast transaction and no retry. After a
+  transport error or 5xx, "Try again" re-sends the same signed payload instead
+  of signing a new one.
+- **The Solana checkout transaction could not settle with a spec facilitator.**
+  It named the facilitator's fee payer as the payer of an ATA-creation
+  instruction (scheme_exact_svm §2.1.1 forbids any instruction that references
+  the fee payer) and had no Memo. prepare now builds ComputeBudget limit/price,
+  one `TransferChecked`, and a Memo (`extra.memo` or 16 random bytes), and
+  answers 409 `payto_token_account_missing` when the payee has no token account.
+- **The browser signed whatever the checkout backend returned.** It now decodes
+  the transaction and refuses unless it is exactly one `TransferChecked` of the
+  price to the payee's token account, with the facilitator as fee payer and no
+  other signer, program or lookup table.
+- **The server checkout was broken with @solana/web3.js 3.x** (`@solana/spl-token`
+  0.4 calls `PublicKey#toBuffer`, removed in 3.x). The two SPL helpers it used are
+  inlined; `@solana/spl-token` is no longer a peer dependency.
+- `Idempotency-Key` / `X-Idempotency-Key` request headers are no longer sent:
+  they forced every cross-origin seller to allow them in CORS preflight.
+
+### Security
+
+- Token symbols and decimals come from the built-in table or the host allowlist,
+  never from the seller's `extra.name`. The seller's `resource.description` is
+  shown escaped and labelled as the seller's words. The payee and network are
+  shown on each wallet button before any signature.
+- EIP-6963 wallet icons are inserted only as `data:image/` or `https:` images;
+  arbitrary markup from an announcement is ignored.
+
+### Tests
+
+- `test/e2e.test.js`: the modal in happy-dom pays a real `@x402/express` seller
+  whose facilitator runs the official `@x402/evm` and `@x402/svm` verify/settle
+  code, with real signatures and mainnet constants (Base USDC, "USD Coin"/"2";
+  Solana mainnet USDC).
+
 ## 1.3.0
 
 Source release. The newest build on npm is 1.2.1; the changes below are in this

@@ -4,7 +4,7 @@
 // never calls your server. The Solana path is different: Phantom only *signs*
 // serialized transactions — it does not build instructions. So the modal needs a
 // tiny server endpoint that (a) builds the SPL transfer the buyer should sign,
-// and (b) wraps the signed transaction into the base64 `X-PAYMENT` envelope the
+// and (b) wraps the signed transaction into the base64 `PAYMENT-SIGNATURE` (x402 v2) envelope the
 // x402 facilitator expects.
 //
 // This module is framework-agnostic. `prepareSolanaCheckout` and
@@ -12,8 +12,8 @@
 // actions and returns `{ status, body }`. Thin adapters for Express and Vercel
 // live in ./express.js and ./vercel.js.
 //
-// Runtime deps: @solana/web3.js and @solana/spl-token (declared as optional peer
-// dependencies — install them in the app that mounts this handler). Nothing here
+// Runtime dep: @solana/web3.js 1.95+ or 3.x (an optional peer dependency;
+// install it in the app that mounts this handler). Nothing here
 // is host-specific — it runs unchanged behind any paid endpoint.
 
 import {
@@ -22,18 +22,50 @@ import {
 	TransactionMessage,
 	VersionedTransaction,
 	ComputeBudgetProgram,
+	TransactionInstruction,
 } from '@solana/web3.js';
-import {
-	TOKEN_PROGRAM_ID,
-	TOKEN_2022_PROGRAM_ID,
-	ASSOCIATED_TOKEN_PROGRAM_ID,
-	getAssociatedTokenAddressSync,
-	createAssociatedTokenAccountIdempotentInstruction,
-	createTransferCheckedInstruction,
-	getMint,
-} from '@solana/spl-token';
+
+// SPL Token program ids and the two instruction helpers this module needs are
+// inlined instead of importing @solana/spl-token: spl-token 0.4 calls
+// PublicKey#toBuffer, which @solana/web3.js 3.x removed, so it breaks under the
+// web3.js 3 that this package's own tests (and new installs) resolve.
+const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+const TOKEN_2022_PROGRAM_ID = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb');
+const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL');
+
+// findProgramAddress (async) exists in web3.js 1.x and 3.x; the Sync variant
+// was removed in 3.x.
+async function getAssociatedTokenAddress(mint, owner, tokenProgramId) {
+	const [address] = await PublicKey.findProgramAddress(
+		[owner.toBytes(), tokenProgramId.toBytes(), mint.toBytes()],
+		ASSOCIATED_TOKEN_PROGRAM_ID,
+	);
+	return address;
+}
+
+// SPL Token `TransferChecked` (instruction 12): [12, amount u64 LE, decimals u8];
+// accounts: source (w), mint, destination (w), owner (signer).
+function createTransferCheckedInstruction(source, mint, destination, owner, amount, decimals, programId) {
+	const data = new Uint8Array(10);
+	data[0] = 12;
+	new DataView(data.buffer).setBigUint64(1, BigInt(amount), true);
+	data[9] = decimals;
+	return new TransactionInstruction({
+		programId,
+		keys: [
+			{ pubkey: source, isSigner: false, isWritable: true },
+			{ pubkey: mint, isSigner: false, isWritable: false },
+			{ pubkey: destination, isSigner: false, isWritable: true },
+			{ pubkey: owner, isSigner: true, isWritable: false },
+		],
+		data: Buffer.from(data),
+	});
+}
+
+import { randomBytes } from 'node:crypto';
 
 export const X402_VERSION = 2;
+const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
 
 // CAIP-2 network identifiers for Solana (genesis-hash prefixes).
 export const NETWORK_SOLANA_MAINNET = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
@@ -280,13 +312,17 @@ function validateAccept(accept) {
 			`prepare only builds Solana transactions; got network=${accept.network}. EVM clients sign EIP-712 typed data locally and don't need this endpoint.`,
 		);
 	}
-	if (typeof accept.amount !== 'string' || !/^\d+$/.test(accept.amount)) {
-		throw new CheckoutError(400, 'invalid_request', 'accept.amount must be an atomic integer string');
+	if (typeof accept.amount !== 'string' || !/^[1-9]\d{0,19}$/.test(accept.amount) || BigInt(accept.amount) > 0xffffffffffffffffn) {
+		throw new CheckoutError(400, 'invalid_request', 'accept.amount must be a positive atomic integer string (u64)');
 	}
 	assertPubkey(accept.asset, 'accept.asset');
 	assertPubkey(accept.payTo, 'accept.payTo');
 	const feePayer = accept.extra?.feePayer;
 	assertPubkey(feePayer, 'accept.extra.feePayer');
+	const memo = accept.extra?.memo;
+	if (memo != null && (typeof memo !== 'string' || Buffer.byteLength(memo, 'utf8') > 256)) {
+		throw new CheckoutError(400, 'invalid_request', 'accept.extra.memo must be a string of at most 256 bytes');
+	}
 	return accept;
 }
 
@@ -322,14 +358,19 @@ async function getMintDecimals(conn, cluster, mint, programId) {
 	const key = `${cluster}:${base58}`;
 	const hit = mintDecimalsCache.get(key);
 	if (hit && Date.now() - hit.at < MINT_META_TTL_MS) return hit.decimals;
-	const info = await getMint(conn, mint, 'confirmed', programId);
-	cacheSet(mintDecimalsCache, key, { decimals: info.decimals, at: Date.now() });
-	return info.decimals;
+	const info = await conn.getAccountInfo(mint, 'confirmed');
+	// SPL mint layout: decimals is the byte at offset 44 (both token programs).
+	if (!info) throw new Error(`getAccountInfo returned null for mint ${base58}`);
+	if (!info.owner.equals(programId) || info.data.length < 82) {
+		throw new CheckoutError(400, 'invalid_request', `mint ${base58} is not a ${programId.toBase58()} mint`);
+	}
+	const decimals = info.data[44];
+	cacheSet(mintDecimalsCache, key, { decimals, at: Date.now() });
+	return decimals;
 }
 
 // Whether the recipient's token account already exists. Once created it persists,
-// so a positive result is cached; a negative is not (we keep emitting the
-// idempotent-create instruction until the account shows up).
+// so a positive result is cached; a negative is not (prepare refuses until it exists).
 async function receiverAtaExists(conn, cluster, ata) {
 	const key = `${cluster}:${ata.toBase58()}`;
 	if (ataExistsCache.has(key) && Date.now() - ataExistsCache.get(key).at < ATA_EXISTS_TTL_MS) return true;
@@ -372,6 +413,9 @@ export async function prepareSolanaCheckout({ accept, buyer, rpcUrl, rpcUrls, de
 	const feePayer = new PublicKey(accept.extra.feePayer);
 	const buyerPubkey = new PublicKey(buyer);
 	const amount = BigInt(accept.amount);
+	if (buyerPubkey.equals(feePayer)) {
+		throw new CheckoutError(400, 'invalid_request', 'buyer cannot be the fee payer');
+	}
 
 	return withFailover(urls, async (conn) => {
 		// Pick the owning token program (legacy SPL Token vs Token-2022) so ATAs,
@@ -380,12 +424,10 @@ export async function prepareSolanaCheckout({ accept, buyer, rpcUrl, rpcUrls, de
 		// because the ATA derivations depend on it.
 		const tokenProgramId = await getTokenProgramId(conn, cluster, mint);
 
-		const senderAta = getAssociatedTokenAddressSync(
-			mint, buyerPubkey, false, tokenProgramId, ASSOCIATED_TOKEN_PROGRAM_ID,
-		);
-		const receiverAta = getAssociatedTokenAddressSync(
-			mint, payTo, false, tokenProgramId, ASSOCIATED_TOKEN_PROGRAM_ID,
-		);
+		const [senderAta, receiverAta] = await Promise.all([
+			getAssociatedTokenAddress(mint, buyerPubkey, tokenProgramId),
+			getAssociatedTokenAddress(mint, payTo, tokenProgramId),
+		]);
 
 		// The three remaining reads are independent — fan them out in parallel
 		// instead of serially (cuts prepare latency ~40% on a cold cache, near
@@ -396,24 +438,29 @@ export async function prepareSolanaCheckout({ accept, buyer, rpcUrl, rpcUrls, de
 			getRecentBlockhash(conn, cluster),
 		]);
 
+		// The fee payer must not appear in any instruction (scheme_exact_svm
+		// §2.1.1), so this transaction cannot create the recipient's token
+		// account: a facilitator rejects any transaction that names its fee payer
+		// as the ATA-creation payer. The seller has to create its ATA once, up front.
+		if (!receiverPresent) {
+			throw new CheckoutError(
+				409,
+				'payto_token_account_missing',
+				`payTo ${payTo.toBase58()} has no token account for mint ${mint.toBase58()}; the seller must create it before accepting payments`,
+			);
+		}
+		// Memo: the seller's extra.memo, or 16 random bytes hex-encoded, so two
+		// identical payments in one blockhash window are distinct transactions
+		// (required by the reference facilitator, scheme_exact_svm §3.1).
+		const memo = accept.extra.memo ?? randomBytes(16).toString('hex');
 		const ixs = [
 			ComputeBudgetProgram.setComputeUnitLimit({ units: 60_000 }),
 			ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1 }),
-		];
-		// Create the recipient's token account if it doesn't exist yet — idempotent,
-		// paid for by the fee payer so the buyer is never charged extra SOL.
-		if (!receiverPresent) {
-			ixs.push(
-				createAssociatedTokenAccountIdempotentInstruction(
-					feePayer, receiverAta, payTo, mint, tokenProgramId, ASSOCIATED_TOKEN_PROGRAM_ID,
-				),
-			);
-		}
-		ixs.push(
 			createTransferCheckedInstruction(
-				senderAta, mint, receiverAta, buyerPubkey, amount, mintDecimals, [], tokenProgramId,
+				senderAta, mint, receiverAta, buyerPubkey, amount, mintDecimals, tokenProgramId,
 			),
-		);
+			new TransactionInstruction({ programId: MEMO_PROGRAM_ID, keys: [], data: Buffer.from(memo, 'utf8') }),
+		];
 
 		const message = new TransactionMessage({
 			payerKey: feePayer,
@@ -445,39 +492,42 @@ function sanitizeBuilderCode(builderCode) {
 }
 
 /**
- * Wrap a buyer-signed Solana transaction into the base64 `X-PAYMENT` envelope.
+ * Wrap a buyer-signed Solana transaction into the base64 `PAYMENT-SIGNATURE` envelope (x402 v2 PaymentPayload).
  *
  * @param {object} args
  * @param {object} args.accept            the same accept entry used in prepare
  * @param {string} args.signedTxBase64    base64 of the fully buyer-signed v0 tx
  * @param {string} args.resourceUrl       absolute URL of the paid resource
  * @param {object} [args.builderCode]     optional ERC-8021 builder-code echo
- * @returns {{ x_payment: string }}
+ * @returns {{ payment_signature: string, x_payment: string }}
  */
-export function encodeX402Payment({ accept, signedTxBase64, resourceUrl, builderCode }) {
+export function encodeX402Payment({ accept, signedTxBase64, resourceUrl, resource, builderCode }) {
 	validateAccept(accept);
 	if (typeof signedTxBase64 !== 'string' || signedTxBase64.length < 40) {
 		throw new CheckoutError(400, 'invalid_request', 'signedTxBase64 is required');
 	}
 	let url;
 	try {
-		url = new URL(resourceUrl).href;
+		url = new URL(resourceUrl ?? resource?.url).href;
 	} catch {
 		throw new CheckoutError(400, 'invalid_request', 'resourceUrl must be an absolute URL');
 	}
 
+	// x402 v2 PaymentPayload: `accepted` is the challenge entry verbatim and
+	// `resource` echoes the challenge's ResourceInfo when the caller passes it.
 	const payload = {
 		x402Version: X402_VERSION,
-		scheme: 'exact',
-		network: accept.network,
-		resource: { url, mimeType: 'application/json' },
+		resource: resource && typeof resource === 'object' ? { ...resource, url } : { url },
 		accepted: accept,
 		payload: { transaction: signedTxBase64 },
 	};
 	const echo = sanitizeBuilderCode(builderCode);
 	if (echo) payload.extensions = { 'builder-code': echo };
 
-	return { x_payment: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64') };
+	const header = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
+	// `payment_signature` is the PAYMENT-SIGNATURE header value; `x_payment` is
+	// the same string under its old name, kept for existing callers.
+	return { payment_signature: header, x_payment: header };
 }
 
 /**
@@ -511,6 +561,7 @@ export async function handleCheckout({ action, body = {}, options = {} }) {
 				accept: body.accept,
 				signedTxBase64: body.signedTxBase64 ?? body.signed_tx_base64,
 				resourceUrl: body.resourceUrl ?? body.resource_url,
+				resource: body.resource,
 				builderCode: body.builderCode ?? body.builder_code,
 			});
 			return { status: 200, body: data };

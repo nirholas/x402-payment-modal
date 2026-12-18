@@ -37,6 +37,28 @@
 // is configurable via `configure({...})` or `data-*` attributes on the script
 // tag — see CONFIG / configure() below and docs/api-reference.md.
 
+import {
+	KNOWN_ASSETS,
+	SOLANA_MAINNET,
+	USDC_MINT_SOLANA,
+	THREE_MINT,
+	MAX_TIMEOUT_SECONDS,
+	HEADER_PAYMENT_SIGNATURE,
+	networkInfo,
+	assetInfo,
+	payableAccepts,
+	checkAccept,
+	parsePaymentRequired,
+	buildEvmAuthorization,
+	buildPaymentPayload,
+	encodeBase64Json,
+	parseSettlementResponse,
+	classifyPaidResponse,
+	verifySolanaPaymentTx,
+	explorerUrl,
+	isTxId,
+} from './protocol.js';
+
 const VERSION = '1.3.0';
 
 /** Library version. Kept in lockstep with package.json (see test/client.test.js). */
@@ -70,6 +92,13 @@ const CONFIG = {
 	theme: 'auto',
 	// Optional flat map of --x402-* design tokens for brand-matching at runtime.
 	cssVars: null,
+	// Extra assets the modal may pay with, beyond the built-in USDC table:
+	// [{ network, asset, symbol, decimals, usd?, name?, version? }]. EVM entries
+	// need the token's on-chain EIP-712 `name`/`version`. Anything not listed
+	// here or in KNOWN_ASSETS is refused before the wallet is asked to sign.
+	assets: [],
+	// Largest maxTimeoutSeconds (and so EIP-3009 validity window) the modal signs for.
+	maxTimeoutSeconds: MAX_TIMEOUT_SECONDS,
 	// Primary CDN URLs for the crypto helpers loaded on demand (only when a Solana
 	// or EVM sign-in payment is actually attempted). Each is tried first, then the
 	// loader falls back across additional independent CDNs (see ESM_FALLBACKS) so a
@@ -110,12 +139,13 @@ export function configure(opts = {}) {
 	if (!opts || typeof opts !== 'object') return CONFIG;
 	// theme: 'light' | 'dark' | 'auto' — force the modal's color scheme regardless
 	// of the OS preference (auto = follow the OS, the default).
-	for (const key of ['checkoutOrigin', 'checkoutPath', 'footerNote', 'theme']) {
+	for (const key of ['checkoutOrigin', 'checkoutPath', 'footerNote', 'theme', 'maxTimeoutSeconds']) {
 		if (opts[key] !== undefined) CONFIG[key] = opts[key];
 	}
 	if (opts.brand && typeof opts.brand === 'object') Object.assign(CONFIG.brand, opts.brand);
 	if (opts.builderCode && typeof opts.builderCode === 'object') Object.assign(CONFIG.builderCode, opts.builderCode);
 	if (opts.esm && typeof opts.esm === 'object') Object.assign(CONFIG.esm, opts.esm);
+	if (Array.isArray(opts.assets)) CONFIG.assets = opts.assets.slice();
 	// cssVars: a flat map of x402 design tokens to brand-match without CSS files,
 	// e.g. configure({ cssVars: { '--x402-accent': '#ff5c00', '--x402-radius': '8px' } }).
 	if (opts.cssVars && typeof opts.cssVars === 'object') {
@@ -151,66 +181,36 @@ const ORIGIN = (() => {
 	return typeof location !== 'undefined' ? location.origin : '';
 })();
 
-// USDC EIP-3009 typed-data sig works against Base USDC at this address. The
-// domain `version` must match the on-chain `EIP712_DOMAIN_SEPARATOR_VERSION`
-// of the deployed USDC implementation — Base USDC is at version "2".
-const EVM_NETWORKS = {
-	'eip155:8453': { chainId: 8453, name: 'Base', explorer: 'https://basescan.org/tx/' },
-	'eip155:84532': { chainId: 84532, name: 'Base Sepolia', explorer: 'https://sepolia.basescan.org/tx/' },
-	'eip155:42161': { chainId: 42161, name: 'Arbitrum', explorer: 'https://arbiscan.io/tx/' },
-	'eip155:10': { chainId: 10, name: 'Optimism', explorer: 'https://optimistic.etherscan.io/tx/' },
-};
+// ─────────────────────────────────────────── networks, assets, payability ────
+// Networks, known assets and every check on a seller's `accepts` entry live in
+// ./protocol.js. Display metadata (symbol, decimals) always comes from that
+// table or the host's configure({ assets }) allowlist, never from the seller,
+// so a hostile 402 cannot relabel a token or inject a fake name.
+export { USDC_MINT_SOLANA, THREE_MINT };
 
-// Normalize a single 402 `accept` entry to the shape the modal speaks
-// internally. The x402 spec's canonical atomic-price field is
-// `maxAmountRequired`; some merchants (and our own server) emit `amount`. We
-// read `amount` everywhere downstream (price display, cap check, prepare/encode
-// POST body, EIP-3009 signing), so coerce here once at ingestion. Without this,
-// a spec-compliant merchant yields `accept.amount === undefined` → "NaN USDC"
-// in the modal and an `accept.amount: Required` 400 from /api/x402-checkout.
-function normalizeAccept(accept) {
-	if (!accept || typeof accept !== 'object') return accept;
-	const amount = accept.amount ?? accept.maxAmountRequired;
-	return amount != null && accept.amount == null ? { ...accept, amount: String(amount) } : accept;
-}
+export const KNOWN_SOLANA_TOKENS = Object.freeze(
+	Object.fromEntries(
+		Object.entries(KNOWN_ASSETS[SOLANA_MAINNET]).map(([mint, a]) => [mint, { symbol: a.symbol, name: a.symbol, decimals: a.decimals, stable: a.usd, ...(a.accent ? { accent: a.accent, glyph: a.glyph } : {}) }]),
+	),
+);
 
-// ─────────────────────────────────────────────── Well-known Solana tokens ────
-// Mints the modal recognizes on sight, so a 402 `accept` can omit
-// `extra.name`/`extra.decimals` and still render with the correct symbol,
-// decimals, and branding. USDC is the always-on default settlement asset on
-// Solana — the universal dollar-stable rail. THREE is an optional opt-in SPL
-// token a merchant can accept alongside USDC: add a Solana `accept` whose
-// `asset` is THREE_MINT and the server checkout transfers it like any other
-// mint (no extra wiring). The modal works fully without ever touching THREE.
-export const USDC_MINT_SOLANA = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
-export const THREE_MINT = 'FeMbDoX7R1Psc4GEcvJdsbNbZA3bfztcyDCatJVJpump';
-
-export const KNOWN_SOLANA_TOKENS = Object.freeze({
-	[USDC_MINT_SOLANA]: { symbol: 'USDC', name: 'USD Coin', decimals: 6, stable: true },
-	[THREE_MINT]: { symbol: 'THREE', name: 'THREE', decimals: 6, accent: '#7aa2ff', glyph: '◆' },
-});
-
-// Resolve display metadata for an `accept`. A merchant-supplied `extra.name`/
-// `extra.decimals` always wins; otherwise we fall back to the known-token
-// registry keyed by mint, then to USDC defaults. Never throws.
 function tokenInfo(accept) {
-	const known = (accept && accept.asset && KNOWN_SOLANA_TOKENS[accept.asset]) || null;
-	const rawName = accept?.extra?.name;
-	const symbol = (rawName ? String(rawName).replace(/^USD Coin$/, 'USDC') : known?.symbol) || 'USDC';
-	const decimals = Number(accept?.extra?.decimals ?? known?.decimals ?? 6);
-	const stable = known?.stable || STABLE_NAMES.has(String(rawName || '').toLowerCase());
-	return { symbol, decimals, stable, accent: known?.accent || null, glyph: known?.glyph || null };
+	const a = accept && assetInfo(accept.network, accept.asset, CONFIG.assets);
+	if (!a) return { symbol: 'TOKEN', decimals: 6, stable: false, accent: null, glyph: null };
+	return { symbol: a.symbol, decimals: a.decimals, stable: !!a.usd, accent: a.accent || null, glyph: a.glyph || null };
 }
 
-function isThreeAccept(accept) {
-	return accept?.asset === THREE_MINT;
+// The payable entries of a challenge, split by rail. Everything else was
+// refused by checkAccept (unknown network/asset, wrong EIP-712 domain, Permit2,
+// unbounded timeout, …) and is never offered to the buyer.
+function payable(challenge) {
+	return payableAccepts(challenge, { extraAssets: CONFIG.assets, maxTimeoutSeconds: CONFIG.maxTimeoutSeconds });
 }
-
-// Every Solana `accept` the challenge offers, in challenge order. More than one
-// means the merchant accepts multiple tokens (e.g. USDC and THREE) and the buyer
-// gets to choose which to pay in.
 function listSolanaAccepts(challenge) {
-	return (challenge?.accepts || []).filter((a) => isSolanaNetwork(a.network));
+	return payable(challenge).usable.filter((u) => u.network.kind === 'svm').map((u) => u.accept);
+}
+function firstEvmAccept(challenge) {
+	return payable(challenge).usable.find((u) => u.network.kind === 'evm')?.accept || null;
 }
 
 // Default Solana token to surface first: USDC (stable, predictable price) when
@@ -224,33 +224,13 @@ function pickDefaultSolana(list) {
 	);
 }
 
-function isSolanaNetwork(net) {
-	return typeof net === 'string' && (net === 'solana' || net.startsWith('solana:'));
+function networkLabel(net) {
+	return networkInfo(net)?.name || 'Unknown network';
 }
-function isEvmNetwork(net) {
-	return typeof net === 'string' && net.startsWith('eip155:');
-}
-// The modal only signs EIP-3009 transferWithAuthorization for EVM. When the
-// server publishes both an EIP-3009 entry and a Permit2 sibling (the
-// gas-sponsoring path used by @x402/evm SDK clients), we must pick the
-// EIP-3009 one — signing typed-data against the Permit2 entry would build a
-// payload the facilitator rejects. The sibling carries
-// `extra.assetTransferMethod === 'permit2'`; the legacy entry omits it.
-function isEip3009Accept(accept) {
-	if (!isEvmNetwork(accept?.network)) return false;
-	const method = accept?.extra?.assetTransferMethod;
-	return !method || method === 'eip3009';
-}
-function networkLabel(net, accept) {
-	if (isSolanaNetwork(net)) return 'Solana';
-	const meta = EVM_NETWORKS[net];
-	return meta?.name || accept?.extra?.name || net;
-}
-function explorerUrl(net, tx) {
-	if (!tx) return null;
-	if (isSolanaNetwork(net)) return `https://solscan.io/tx/${tx}`;
-	const meta = EVM_NETWORKS[net];
-	return meta ? `${meta.explorer}${tx}` : null;
+
+function shortAddress(addr) {
+	const s = String(addr || '');
+	return s.length > 14 ? `${s.slice(0, 6)}…${s.slice(-4)}` : s;
 }
 
 // ─────────────────────────────────────────────── request method ──────────
@@ -263,16 +243,10 @@ export function requestMethod(opts) {
 }
 
 // ─────────────────────────────────────────────── receipt tx row ──────────
-// The settlement response (X-PAYMENT-RESPONSE) is supplied by the merchant, so
+// The settlement response (PAYMENT-RESPONSE) is supplied by the merchant, so
 // the transaction id is untrusted: it is validated against the two id shapes the
 // modal can pay on and HTML-escaped before it goes anywhere near innerHTML.
-// Solana signature (base58, 64 bytes encodes to 85-90 chars) or EVM tx hash.
-const SOLANA_SIG = /^[1-9A-HJ-NP-Za-km-z]{64,100}$/;
-const EVM_HASH = /^0x[0-9a-fA-F]{64}$/;
-
-export function isTxId(tx) {
-	return typeof tx === 'string' && (SOLANA_SIG.test(tx) || EVM_HASH.test(tx));
-}
+export { isTxId };
 
 export function receiptTxRowHtml(transaction, explorer) {
 	if (typeof transaction !== 'string' || !transaction) return '';
@@ -285,25 +259,22 @@ export function receiptTxRowHtml(transaction, explorer) {
 }
 
 function formatAmount(rawAtomics, decimals = 6) {
-	const n = Number(rawAtomics) / 10 ** decimals;
-	if (n < 0.01) return n.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
-	if (n < 1) return n.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
-	return n.toFixed(2);
-}
-
-function b64encode(obj) {
-	const json = JSON.stringify(obj);
-	if (typeof Buffer !== 'undefined') return Buffer.from(json, 'utf8').toString('base64');
-	return btoa(unescape(encodeURIComponent(json)));
-}
-function b64decode(str) {
-	if (!str) return null;
+	let atomic;
 	try {
-		const bin = typeof Buffer !== 'undefined' ? Buffer.from(str, 'base64').toString('utf8') : decodeURIComponent(escape(atob(str)));
-		return JSON.parse(bin);
-	} catch (_) {
-		return null;
+		atomic = BigInt(rawAtomics);
+	} catch {
+		return '?';
 	}
+	const base = 10n ** BigInt(decimals);
+	const whole = atomic / base;
+	const frac = (atomic % base).toString().padStart(decimals, '0');
+	if (whole === 0n) {
+		const trimmed = frac.replace(/0+$/, '');
+		return trimmed ? `0.${trimmed}` : '0';
+	}
+	const cents = frac.slice(0, 2);
+	const rest = frac.slice(2).replace(/0+$/, '');
+	return `${whole}.${cents}${rest}`;
 }
 
 // ──────────────────────────────────────────── Spending caps (USE-22) ────────
@@ -315,9 +286,6 @@ function b64decode(str) {
 // already 6-decimal USD-pegged.
 
 const SPEND_LS_PREFIX = 'x402.spend.';
-const STABLE_NAMES = new Set([
-	'usdc', 'usd coin', 'usdt', 'tether', 'binance-peg usd coin', 'dai',
-]);
 
 function spendBuckets(timestamp = Date.now()) {
 	const hour = Math.floor(timestamp / 3_600_000);
@@ -349,17 +317,15 @@ function writeSpend(address, kind, bucket, value) {
 
 function toMicroUsdBrowser(amount, accept) {
 	const atomic = BigInt(amount);
-	const known = (accept && accept.asset && KNOWN_SOLANA_TOKENS[accept.asset]) || null;
-	const decimals = Number(accept?.extra?.decimals ?? known?.decimals ?? 6);
-	const name = String(accept?.extra?.name || '').toLowerCase();
-	if (STABLE_NAMES.has(name) || known?.stable) {
+	const info = tokenInfo(accept);
+	if (info.stable) {
+		const decimals = info.decimals;
 		if (decimals === 6) return atomic;
 		if (decimals > 6) return atomic / 10n ** BigInt(decimals - 6);
 		return atomic * 10n ** BigInt(6 - decimals);
 	}
-	// Non-stable in the browser modal: we don't fetch live prices to keep the
-	// drop-in script dependency-free. Cap enforcement for non-stable assets
-	// must be done server-side via x402-spending-cap.js.
+	// Non-USD assets (e.g. THREE): the modal fetches no prices, so caps compare
+	// the raw atomic amount. Enforce real USD caps for these server-side.
 	return atomic;
 }
 
@@ -1017,8 +983,11 @@ function discoverEvmWallets() {
 // A wallet's icon is either an inline SVG string (our ICONS) or a data:/https
 // URL (EIP-6963 / Wallet-Standard supply these) — render accordingly.
 function walletIconHtml(icon) {
-	if (icon && /^(data:|https?:)/.test(icon)) return `<img src="${escapeHtml(icon)}" alt="" />`;
-	return icon || ICONS.wallet;
+	// Only our own inline SVGs are inserted as markup. Anything else (an EIP-6963
+	// announcement can come from any script on the page) is an image URL or nothing.
+	if (Object.values(ICONS).includes(icon)) return icon;
+	if (typeof icon === 'string' && /^(data:image\/|https:)/.test(icon)) return `<img src="${escapeHtml(icon)}" alt="" />`;
+	return ICONS.wallet;
 }
 
 function injectStyles() {
@@ -1179,7 +1148,7 @@ class CheckoutModal {
 		const amount = formatAmount(accept.amount, info.decimals);
 		const glyph = info.glyph ? `${info.glyph} ` : '';
 		this.priceEl.innerHTML = `${amount}<span class="x402-currency"> ${glyph}${escapeHtml(info.symbol)}</span>`;
-		this.networkEl.textContent = networkLabel(accept.network, accept);
+		this.networkEl.textContent = networkLabel(accept.network);
 	}
 
 	renderConnect() {
@@ -1195,7 +1164,7 @@ class CheckoutModal {
 		// offer, otherwise fall back to the default (USDC-first).
 		let solanaAccept = solanaList.find((a) => a === this.solanaAccept) || pickDefaultSolana(solanaList);
 		this.solanaAccept = solanaAccept;
-		const evmAccept = this.challenge?.accepts.find(isEip3009Accept);
+		const evmAccept = firstEvmAccept(this.challenge);
 
 		// SIWX-first path: when the 402 advertises sign-in-with-x AND we have a
 		// compatible wallet, lead with "Sign in with wallet" (primary) and
@@ -1248,9 +1217,7 @@ class CheckoutModal {
 		const buttons = [];
 		if (solanaAccept) {
 			const solInfo = tokenInfo(solanaAccept);
-			const solMeta = solanaList.length > 1
-				? `${networkLabel(solanaAccept.network, solanaAccept)} · ${solInfo.symbol}`
-				: networkLabel(solanaAccept.network, solanaAccept);
+			const solMeta = `${networkLabel(solanaAccept.network)}${solanaList.length > 1 ? ` · ${solInfo.symbol}` : ''} · to ${shortAddress(solanaAccept.payTo)}`;
 			if (solanaWallets.length) {
 				solanaWallets.forEach((w, i) => buttons.push(`
 					<button class="x402-wallet-btn" data-wallet-kind="solana" data-wallet-idx="${i}">
@@ -1275,7 +1242,7 @@ class CheckoutModal {
 					<button class="x402-wallet-btn" data-wallet-kind="evm" data-wallet-idx="${i}">
 						<div class="x402-wallet-icon">${walletIconHtml(w.icon)}</div>
 						<span class="x402-wallet-name">${escapeHtml(w.name)}</span>
-						<span class="x402-wallet-meta">${escapeHtml(networkLabel(evmAccept.network, evmAccept))}</span>
+						<span class="x402-wallet-meta">${escapeHtml(`${networkLabel(evmAccept.network)} · to ${shortAddress(evmAccept.payTo)}`)}</span>
 					</button>
 				`));
 			} else {
@@ -1283,7 +1250,7 @@ class CheckoutModal {
 					<button class="x402-wallet-btn" disabled>
 						<div class="x402-wallet-icon">${ICONS.wallet}</div>
 						<span class="x402-wallet-name">No EVM wallet detected</span>
-						<span class="x402-wallet-meta">${escapeHtml(networkLabel(evmAccept.network, evmAccept))}</span>
+						<span class="x402-wallet-meta">${escapeHtml(`${networkLabel(evmAccept.network)} · to ${shortAddress(evmAccept.payTo)}`)}</span>
 					</button>
 				`);
 			}
@@ -1302,9 +1269,14 @@ class CheckoutModal {
 		const trustInfo = tokenInfo(this.accept);
 		const trustAmt = formatAmount(this.accept.amount, trustInfo.decimals);
 		const trustLine = `<div class="x402-trust">${ICONS.shield}<span>You authorize exactly ${escapeHtml(trustAmt)} ${escapeHtml(trustInfo.symbol)} — nothing more can be charged.</span></div>`;
+		// The seller's own description of what is being bought. Untrusted text:
+		// escaped, clipped, and labelled as the seller's words.
+		const desc = typeof this.challenge?.resource?.description === 'string' ? this.challenge.resource.description.slice(0, 160) : '';
+		const descBox = desc ? `<div class="x402-siwx-hint" data-seller-description>Seller's description: ${escapeHtml(desc)}</div>` : '';
 		this.bodyEl.innerHTML = `
 			${this.renderSteps('connect', { discover: 'done' })}
 			${fallbackBox}
+			${descBox}
 			${tokenChooser}
 			<div class="x402-wallet-buttons">${buttons.join('')}</div>
 			${installHelp}
@@ -1333,7 +1305,7 @@ class CheckoutModal {
 				this.setPrice(next);
 				const info = tokenInfo(next);
 				const metaEl = this.bodyEl.querySelector('[data-sol-meta]');
-				if (metaEl) metaEl.textContent = `${networkLabel(next.network, next)} · ${info.symbol}`;
+				if (metaEl) metaEl.textContent = `${networkLabel(next.network)} · ${info.symbol} · to ${shortAddress(next.payTo)}`;
 				this.bodyEl.querySelectorAll('[data-token-asset]').forEach((p) => {
 					const on = p === pill;
 					p.classList.toggle('x402-on', on);
@@ -1384,7 +1356,7 @@ class CheckoutModal {
 		});
 	}
 
-	renderError(stepId, message) {
+	renderError(stepId, message, { resend = false } = {}) {
 		this.bodyEl.innerHTML = `
 			${this.renderSteps(stepId, {
 				...(stepId !== 'discover' ? { discover: 'done' } : {}),
@@ -1400,11 +1372,12 @@ class CheckoutModal {
 			<button class="x402-pay-btn" data-retry>Try again</button>
 		`;
 		const retry = this.bodyEl.querySelector('[data-retry]');
-		retry.addEventListener('click', () => this.start());
+		const payment = resend ? this.lastPayment : null;
+		retry.addEventListener('click', () => (payment ? this.executePaid(payment) : this.start()));
 		requestAnimationFrame(() => retry.focus());
 	}
 
-	renderDone({ result, payment, siwx }) {
+	renderDone({ result, payment, siwx, unconfirmed = false }) {
 		const resultStr = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
 		let receiptHtml;
 		if (siwx) {
@@ -1428,11 +1401,11 @@ class CheckoutModal {
 				</div>
 			`;
 		} else {
-			const explorer = isTxId(payment?.transaction) ? explorerUrl(payment?.network, payment.transaction) : null;
+			const explorer = explorerUrl(payment?.network, payment?.transaction);
 			receiptHtml = `
 				<div class="x402-receipt">
 					<div class="x402-receipt-check">${ICONS.check}</div>
-					<div class="x402-receipt-title">Payment confirmed</div>
+					<div class="x402-receipt-title">${unconfirmed ? 'Response received (the seller sent no settlement receipt)' : 'Payment settled'}</div>
 					<div class="x402-receipt-row">
 						<span class="x402-k">network</span>
 						<span class="x402-v">${escapeHtml(networkLabel(payment?.network) || '—')}</span>
@@ -1450,7 +1423,7 @@ class CheckoutModal {
 		const isProse = typeof result === 'string';
 		this.bodyEl.innerHTML = `
 			${receiptHtml}
-			<div class="x402-result${isProse ? ' x402-prose' : ''}">${escapeHtml(resultStr).slice(0, 4000)}</div>
+			<div class="x402-result${isProse ? ' x402-prose' : ''}">${escapeHtml(String(resultStr).slice(0, 4000))}</div>
 			<button class="x402-pay-btn" data-done>Done</button>
 		`;
 		const doneBtn = this.bodyEl.querySelector('[data-done]');
@@ -1463,24 +1436,27 @@ class CheckoutModal {
 		// Shimmer skeletons for the price/network while we fetch the challenge.
 		this.priceEl.innerHTML = '<span class="x402-skeleton" style="display:inline-block;width:92px;height:26px;vertical-align:middle"></span>';
 		this.networkEl.innerHTML = '<span class="x402-skeleton" style="display:inline-block;width:58px;height:11px;border-radius:99px"></span>';
-		// Pre-warm the Solana web3 import now (while the user reads the modal and we
-		// fetch the challenge) so a slow CDN doesn't stall at sign time. Best-effort.
-		loadSolanaWeb3().catch(() => {});
+		// A new attempt is a new payment: forget the previous signed payload.
+		this.lastPayment = null;
 		try {
 			const challenge = await discoverChallenge(this.opts);
 			this.challenge = challenge;
 			this.siwx = extractSiwxExtension(challenge);
 			this.payFlowOverride = false;
 			this.siwxFallbackNotice = null;
-			// Prefer Solana when Phantom is present, else first EIP-3009 EVM
-			// entry (skipping Permit2 siblings the modal can't sign for), else
-			// first accept.
-			const solanaList = listSolanaAccepts(challenge);
-			const solana = pickDefaultSolana(solanaList);
+			const { usable, refused } = payable(challenge);
+			if (!usable.length) {
+				const why = refused.map((r) => r.reason).slice(0, 3).join('; ');
+				throw new Error(`This endpoint asks for a payment this modal will not sign${why ? ` (${why})` : ''}.`);
+			}
+			// Prefer Solana when a Solana wallet is present, else the first payable
+			// EVM entry, else the first payable entry.
+			const solana = pickDefaultSolana(listSolanaAccepts(challenge));
+			if (solana) loadSolanaWeb3().catch(() => {});
 			this.solanaAccept = solana; // buyer-selected Solana token (USDC/THREE/…)
-			const evm = challenge.accepts.find(isEip3009Accept);
-			const phantomDetected = typeof window !== 'undefined' && (window.solana?.isPhantom || window.phantom?.solana);
-			this.accept = (phantomDetected && solana) || evm || challenge.accepts[0];
+			const evm = firstEvmAccept(challenge);
+			const solanaWallet = discoverSolanaWallets().length > 0;
+			this.accept = (solanaWallet && solana) || evm || usable[0].accept;
 			this.setPrice(this.accept);
 			this.renderConnect();
 		} catch (err) {
@@ -1496,9 +1472,11 @@ class CheckoutModal {
 		this.renderProgress('connect', { text: `Opening ${walletName}…` });
 		try {
 			if (!provider) throw new Error('No Solana wallet detected');
+			const check = checkAccept(accept, { extraAssets: CONFIG.assets, maxTimeoutSeconds: CONFIG.maxTimeoutSeconds });
+			if (!check.ok) throw new Error(`Refusing to pay: ${check.reason}`);
 			const conn = await provider.connect();
 			const payerAddress = (conn?.publicKey || provider.publicKey)?.toString();
-			if (!payerAddress) throw new Error('Phantom did not return a public key');
+			if (!payerAddress) throw new Error('The wallet did not return a public key');
 			this.payerAddress = payerAddress;
 			const capCheck = browserEnforceCap({
 				accept,
@@ -1510,31 +1488,33 @@ class CheckoutModal {
 				return;
 			}
 			this.spendReservation = capCheck.reservation || null;
-			this.renderProgress('authorize', { text: `Building Solana payment for ${payerAddress.slice(0, 6)}…${payerAddress.slice(-4)}` });
+			const info = tokenInfo(accept);
+			this.renderProgress('authorize', { text: `Building a ${formatAmount(accept.amount, info.decimals)} ${info.symbol} transfer to ${shortAddress(accept.payTo)}…` });
 
 			const prep = await postJson(`${checkoutBase()}?action=prepare`, {
 				accept,
 				buyer: payerAddress,
 			});
-			this.renderProgress('authorize', { text: 'Confirm in Phantom…' });
 			const txBytes = base64ToUint8Array(prep.tx_base64);
-			// Phantom returns a fully-signed VersionedTransaction with the buyer's
-			// signature added. The facilitator's fee-payer signature is added by
-			// PayAI during /settle.
 			const SolanaWeb3 = await loadSolanaWeb3();
-			const tx = SolanaWeb3.VersionedTransaction.deserialize(txBytes);
+			// The checkout backend built this transaction; check it is exactly the
+			// payment shown (one TransferChecked of `amount` to payTo's token
+			// account, facilitator fee payer, nothing else) before the wallet sees it.
+			const tx = await verifySolanaPaymentTx(SolanaWeb3, txBytes, { accept, buyer: payerAddress, extraAssets: CONFIG.assets });
+			this.renderProgress('authorize', { text: `Confirm ${formatAmount(accept.amount, info.decimals)} ${info.symbol} to ${shortAddress(accept.payTo)} in ${walletName}…` });
+			// The wallet adds the buyer's signature; the facilitator adds the fee
+			// payer's signature when it settles.
 			const signed = await provider.signTransaction(tx);
 			const signedB64 = uint8ArrayToBase64(signed.serialize());
 
 			const builderCodeBlock = buildBuilderCodeEcho(this.challenge);
-			const enc = await postJson(`${checkoutBase()}?action=encode`, {
+			const paymentPayload = buildPaymentPayload({
+				paymentRequired: this.challenge,
 				accept,
-				signed_tx_base64: signedB64,
-				resource_url: new URL(this.opts.endpoint, location.href).href,
-				...(builderCodeBlock ? { builder_code: builderCodeBlock } : {}),
+				payload: { transaction: signedB64 },
+				extensions: builderCodeBlock ? { 'builder-code': builderCodeBlock } : undefined,
 			});
-
-			await this.executePaid(enc.x_payment);
+			await this.executePaid(encodeBase64Json(paymentPayload));
 		} catch (err) {
 			if (this.spendReservation) {
 				browserRollbackReservation(this.spendReservation);
@@ -1551,6 +1531,9 @@ class CheckoutModal {
 		try {
 			const eth = providerArg || window.ethereum;
 			if (!eth) throw new Error('No EVM wallet detected');
+			const check = checkAccept(accept, { extraAssets: CONFIG.assets, maxTimeoutSeconds: CONFIG.maxTimeoutSeconds });
+			if (!check.ok) throw new Error(`Refusing to pay: ${check.reason}`);
+			const meta = check.network;
 			const accounts = await eth.request({ method: 'eth_requestAccounts' });
 			const payerAddress = accounts?.[0];
 			if (!payerAddress) throw new Error('Wallet did not return an account');
@@ -1566,12 +1549,11 @@ class CheckoutModal {
 			}
 			this.spendReservation = capCheck.reservation || null;
 
-			const meta = EVM_NETWORKS[accept.network];
-			if (!meta) throw new Error(`Unknown EVM network ${accept.network}`);
-			// Switch chain if needed.
+			// Switch chain if needed. EIP-712 binds chainId, so a signature made on
+			// the wrong chain would simply be rejected; switching avoids that.
 			const currentChainHex = await eth.request({ method: 'eth_chainId' });
 			const desiredChainHex = '0x' + meta.chainId.toString(16);
-			if (currentChainHex !== desiredChainHex) {
+			if (String(currentChainHex).toLowerCase() !== desiredChainHex) {
 				this.renderProgress('connect', { text: `Switch wallet to ${meta.name}…` });
 				try {
 					await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: desiredChainHex }] });
@@ -1580,75 +1562,27 @@ class CheckoutModal {
 				}
 			}
 
-			this.renderProgress('authorize', { text: `Authorize ${formatAmount(accept.amount)} USDC…` });
+			const info = check.asset;
+			this.renderProgress('authorize', { text: `Authorize ${formatAmount(accept.amount, info.decimals)} ${info.symbol} to ${shortAddress(accept.payTo)} on ${meta.name}…` });
 
-			// EIP-3009 transferWithAuthorization typed-data signature.
-			// validAfter / validBefore use unix seconds; nonce is a random 32-byte hex.
-			const validAfter = 0;
-			const validBefore = Math.floor(Date.now() / 1000) + (accept.maxTimeoutSeconds || 600);
-			const nonce = '0x' + randomHex(32);
-			const domain = {
-				name: accept.extra?.name || 'USD Coin',
-				version: accept.extra?.version || '2',
-				chainId: meta.chainId,
-				verifyingContract: accept.asset,
-			};
-			const types = {
-				EIP712Domain: [
-					{ name: 'name', type: 'string' },
-					{ name: 'version', type: 'string' },
-					{ name: 'chainId', type: 'uint256' },
-					{ name: 'verifyingContract', type: 'address' },
-				],
-				TransferWithAuthorization: [
-					{ name: 'from', type: 'address' },
-					{ name: 'to', type: 'address' },
-					{ name: 'value', type: 'uint256' },
-					{ name: 'validAfter', type: 'uint256' },
-					{ name: 'validBefore', type: 'uint256' },
-					{ name: 'nonce', type: 'bytes32' },
-				],
-			};
-			const message = {
-				from: payerAddress,
-				to: accept.payTo,
-				value: accept.amount,
-				validAfter,
-				validBefore,
-				nonce,
-			};
-			const typedData = {
-				primaryType: 'TransferWithAuthorization',
-				types,
-				domain,
-				message,
-			};
+			// EIP-3009 transferWithAuthorization (scheme_exact_evm §1): known
+			// EIP-712 domain, 32 random bytes of nonce, validBefore bounded by
+			// maxTimeoutSeconds. Built and checked in ./protocol.js.
+			const { authorization, typedData } = buildEvmAuthorization({ accept, from: payerAddress, extraAssets: CONFIG.assets });
 			const signature = await eth.request({
 				method: 'eth_signTypedData_v4',
 				params: [payerAddress, JSON.stringify(typedData)],
 			});
+			if (typeof signature !== 'string' || !/^0x[0-9a-fA-F]+$/.test(signature)) throw new Error('The wallet returned no signature');
 
-			const paymentPayload = {
-				x402Version: 2,
-				scheme: 'exact',
-				network: accept.network,
-				resource: { url: this.opts.endpoint, mimeType: 'application/json' },
-				accepted: accept,
-				payload: {
-					signature,
-					// CDP facilitator /verify requires the EIP-3009 time bounds as
-					// decimal strings, not JSON numbers — a numeric validAfter/
-					// validBefore is rejected with "'paymentPayload' is invalid".
-					// The signature is unaffected: uint256 0 and "0" encode identically.
-					authorization: { from: payerAddress, to: accept.payTo, value: accept.amount, validAfter: String(validAfter), validBefore: String(validBefore), nonce },
-				},
-			};
 			const builderCodeBlock = buildBuilderCodeEcho(this.challenge);
-			if (builderCodeBlock) {
-				paymentPayload.extensions = { 'builder-code': builderCodeBlock };
-			}
-			const xPayment = b64encode(paymentPayload);
-			await this.executePaid(xPayment);
+			const paymentPayload = buildPaymentPayload({
+				paymentRequired: this.challenge,
+				accept,
+				payload: { signature, authorization },
+				extensions: builderCodeBlock ? { 'builder-code': builderCodeBlock } : undefined,
+			});
+			await this.executePaid(encodeBase64Json(paymentPayload));
 		} catch (err) {
 			if (this.spendReservation) {
 				browserRollbackReservation(this.spendReservation);
@@ -1658,63 +1592,107 @@ class CheckoutModal {
 		}
 	}
 
-	async executePaid(xPayment, attempt = 0) {
+	// Send the paid request with PAYMENT-SIGNATURE and read the outcome from
+	// PAYMENT-RESPONSE. The same signed payload is reused for throttle retries and
+	// for "Try again" after a transport error or 5xx, because the seller may
+	// already have settled it: re-sending is safe (a settled payload is refused
+	// as a replay), re-signing could pay twice. A fresh signature is only asked
+	// for after the seller explicitly rejected the payment with a 402.
+	async executePaid(paymentHeader, attempt = 0) {
+		this.lastPayment = paymentHeader;
 		this.renderProgress('verify', {
 			text: attempt ? 'Retrying after upstream throttle…' : 'Calling merchant endpoint…',
 		});
-		// One idempotency key for this payment's whole lifetime (all retries and any
-		// "Try again") so a re-sent X-PAYMENT settles at most once — no double charge.
-		if (!this.idempotencyKey) this.idempotencyKey = `x402-${randomHex(16)}`;
+		let res;
 		try {
-			const res = await fetch(this.opts.endpoint, {
+			res = await fetch(this.opts.endpoint, {
 				method: requestMethod(this.opts),
 				headers: {
 					...(this.opts.headers || {}),
 					...(this.opts.body && !this.opts.headers?.['content-type'] ? { 'content-type': 'application/json' } : {}),
-					'X-PAYMENT': xPayment,
-					'Idempotency-Key': this.idempotencyKey,
-					'X-Idempotency-Key': this.idempotencyKey,
+					[HEADER_PAYMENT_SIGNATURE]: paymentHeader,
 				},
 				body: this.opts.body ? (typeof this.opts.body === 'string' ? this.opts.body : JSON.stringify(this.opts.body)) : undefined,
 			});
-			const ct = res.headers.get('content-type') || '';
-			const text = await res.text();
-			let result;
-			if (ct.includes('json')) {
-				try {
-					result = JSON.parse(text);
-				} catch {
-					result = text;
-				}
-			} else {
+		} catch (err) {
+			// Unknown outcome: keep the signed payload and the spend reservation.
+			this.renderError('verify', `${friendlyError(err)} Your signed payment was kept; "Try again" re-sends it without signing a new one.`, { resend: true });
+			return;
+		}
+		const ct = res.headers.get('content-type') || '';
+		const text = await res.text().catch(() => '');
+		let result = text;
+		if (ct.includes('json')) {
+			try {
+				result = JSON.parse(text);
+			} catch {
 				result = text;
 			}
-			if (!res.ok) {
-				// A 429 here is a transient upstream throttle (e.g. the generator's
-				// create-prediction rate limit). The payment is signed but NOT yet
-				// settled — the merchant runs the work before settling — so the same
-				// X-PAYMENT can be safely re-sent once the window resets, with no risk
-				// of a double charge. Auto-retry a couple of times, respecting the
-				// server's Retry-After, before surfacing the manual "Try again".
-				if (res.status === 429 && attempt < MAX_THROTTLE_RETRIES) {
-					await this.waitForThrottle(retryAfterSeconds(res, result));
-					return this.executePaid(xPayment, attempt + 1);
-				}
-				const msg = (result && typeof result === 'object' && (result.error_description || result.error)) || `HTTP ${res.status}`;
-				throw new Error(msg);
-			}
-			const settleHeader = res.headers.get('x-payment-response');
-			const payment = b64decode(settleHeader) || {};
+		}
+		const settlement = parseSettlementResponse((name) => res.headers.get(name));
+		const outcome = classifyPaidResponse({ status: res.status, settlement });
+
+		if (outcome === 'settled' || outcome === 'unconfirmed') {
 			this.spendReservation = null;
-			this.renderDone({ result, payment });
-			this.resolve?.({ ok: true, result, payment, response: { status: res.status, headers: headersToObject(res.headers) } });
-		} catch (err) {
+			this.lastPayment = null;
+			const payment = settlement || {};
+			this.renderDone({ result, payment, unconfirmed: outcome === 'unconfirmed' });
+			this.resolve?.({ ok: true, result, payment, settled: outcome === 'settled', response: { status: res.status, headers: headersToObject(res.headers) } });
+			return;
+		}
+		if (outcome === 'pending') {
+			// Broadcast but not confirmed. The money may still move, so never ask
+			// for a new signature here: show the transaction and stop.
+			this.spendReservation = null;
+			this.renderPending(settlement);
+			return;
+		}
+		if (res.status === 429 && attempt < MAX_THROTTLE_RETRIES) {
+			// A 429 is a transient upstream throttle. Sellers verify and settle
+			// before releasing content, so nothing has settled yet: re-send the
+			// same signed payment after the server's Retry-After.
+			await this.waitForThrottle(retryAfterSeconds(res, result));
+			return this.executePaid(paymentHeader, attempt + 1);
+		}
+		const reason =
+			settlement?.errorMessage || settlement?.errorReason ||
+			(result && typeof result === 'object' && (result.error_description || result.error)) ||
+			`HTTP ${res.status}`;
+		if (res.status === 402 || res.status === 400 || res.status === 401 || res.status === 403) {
+			// The seller refused the payment and settled nothing: a new attempt
+			// signs a new payment.
 			if (this.spendReservation) {
 				browserRollbackReservation(this.spendReservation);
 				this.spendReservation = null;
 			}
-			this.renderError('verify', friendlyError(err));
+			this.lastPayment = null;
+			this.renderError('verify', friendlyError(new Error(String(reason))));
+			return;
 		}
+		// 5xx or anything else: the outcome is unknown, keep the payload for re-send.
+		this.renderError('verify', `${friendlyError(new Error(String(reason)))} Your signed payment was kept; "Try again" re-sends it without signing a new one.`, { resend: true });
+	}
+
+	renderPending(settlement) {
+		const explorer = explorerUrl(settlement?.network || this.accept?.network, settlement?.transaction);
+		this.bodyEl.innerHTML = `
+			${this.renderSteps('verify', { discover: 'done', connect: 'done', authorize: 'done', verify_meta: 'settlement pending' })}
+			<div class="x402-receipt x402-pending" data-pending>
+				<div class="x402-receipt-title">Payment submitted, waiting for confirmation</div>
+				${receiptTxRowHtml(settlement?.transaction, explorer)}
+				<div class="x402-receipt-row"><span class="x402-v">Do not pay again. Check the transaction, then reload this page once it confirms.</span></div>
+			</div>
+			<button class="x402-pay-btn" data-close-pending>Close</button>
+		`;
+		const btn = this.bodyEl.querySelector('[data-close-pending]');
+		btn.addEventListener('click', () => {
+			const err = new Error('settlement_pending');
+			err.code = 'settlement_pending';
+			err.payment = settlement;
+			this.disposed || this.close('pending');
+			this.reject?.(err);
+		});
+		requestAnimationFrame(() => btn.focus());
 	}
 
 	// Hold the verify step on a live countdown while an upstream throttle resets,
@@ -1955,12 +1933,6 @@ function uint8ArrayToBase64(arr) {
 	for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
 	return btoa(bin);
 }
-function randomHex(bytes) {
-	const arr = new Uint8Array(bytes);
-	crypto.getRandomValues(arr);
-	return Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
 // Try the configured primary URL, then each independent CDN fallback, racing
 // every attempt against a timeout so a hung CDN doesn't stall the payment — it
 // just moves on to the next. Returns the first module that imports; throws only
@@ -2016,8 +1988,10 @@ async function postJson(url, body) {
 }
 
 // Probe the merchant endpoint with a benign request to extract the 402 challenge.
-// Accepts HTTP 402 (standard x402) or HTTP 401 with a `payment-required` header
-// (MCP 2025-06-18 spec, which uses 401 for resource-server authorization challenges).
+// x402 v2 sellers put the PaymentRequired in the base64 PAYMENT-REQUIRED header
+// (a cross-origin seller must list it in Access-Control-Expose-Headers). A v2
+// JSON body is accepted as a fallback. An MCP-style 401 carrying the header is
+// treated like a 402.
 async function discoverChallenge(opts) {
 	const headers = { ...(opts.headers || {}) };
 	const init = {
@@ -2027,37 +2001,15 @@ async function discoverChallenge(opts) {
 	};
 	if (init.body && !headers['content-type']) headers['content-type'] = 'application/json';
 	const res = await fetch(opts.endpoint, init);
-
-	// MCP 2025-06-18 endpoints return 401 with the full x402 challenge in the
-	// `payment-required` header (base64-JSON). Accept that alongside standard 402.
-	const prHeader = res.headers.get('payment-required');
-	const is401WithChallenge = res.status === 401 && !!prHeader;
-
-	if (res.status !== 402 && !is401WithChallenge) {
-		// Endpoint isn't paid (200) or isn't an x402 endpoint at all. In either
-		// case, surface a clear error — accidentally pointing the modal at a
-		// free endpoint should not silently succeed.
-		const txt = await res.text();
+	const getHeader = (name) => res.headers.get(name);
+	if (res.status !== 402 && !(res.status === 401 && getHeader('payment-required'))) {
+		// Endpoint isn't paid (200) or isn't an x402 endpoint at all. Pointing the
+		// modal at a free endpoint must not silently succeed.
+		const txt = await res.text().catch(() => '');
 		throw new Error(`Endpoint did not return 402 (got ${res.status}). Body: ${txt.slice(0, 120)}`);
 	}
-
-	// For 401+header, decode directly — the full envelope is in the header.
-	// For 402, read body first and fall back to header if body is minimal.
-	let body = is401WithChallenge ? b64decode(prHeader) : await res.json().catch(() => null);
-	if (!body || !Array.isArray(body.accepts) || !body.accepts.length) {
-		// send402 (api/_lib/x402-spec.js) only emits `{error}` in the body and
-		// puts the full v2 PaymentRequired envelope (accepts + extensions) in
-		// the base64-JSON PAYMENT-REQUIRED header. b64decode returns already-
-		// parsed JSON, so use its result directly.
-		const decoded = b64decode(prHeader);
-		if (decoded && Array.isArray(decoded.accepts) && decoded.accepts.length) {
-			body = decoded;
-		}
-	}
-	if (!body || !Array.isArray(body.accepts) || !body.accepts.length) {
-		throw new Error('Endpoint returned 402 but no `accepts` array could be found in body or header');
-	}
-	return body;
+	const body = await res.json().catch(() => null);
+	return parsePaymentRequired({ status: res.status, getHeader, body });
 }
 
 // ───────────────────────────────────────────────────────── public api ───────

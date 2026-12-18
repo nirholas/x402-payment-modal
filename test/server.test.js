@@ -91,8 +91,10 @@ test('encodeX402Payment produces a decodable v2 envelope', () => {
 	});
 	const decoded = JSON.parse(Buffer.from(x_payment, 'base64').toString('utf8'));
 	assert.equal(decoded.x402Version, 2);
-	assert.equal(decoded.scheme, 'exact');
-	assert.equal(decoded.network, NETWORK_SOLANA_MAINNET);
+	// v2: scheme/network live only inside `accepted`, which echoes the challenge entry.
+	assert.equal(decoded.scheme, undefined);
+	assert.equal(decoded.network, undefined);
+	assert.deepEqual(decoded.accepted, accept());
 	assert.equal(decoded.resource.url, 'https://example.com/api/paid');
 	assert.equal(decoded.payload.transaction, 'A'.repeat(80));
 	assert.equal(decoded.extensions, undefined);
@@ -172,4 +174,20 @@ test('handleCheckout maps a CheckoutError to its status', async () => {
 	});
 	assert.equal(res.status, 400);
 	assert.equal(res.body.error, 'unsupported_network');
+});
+
+test('payTo is required everywhere and has no default (fails closed)', async () => {
+	assert.throws(() => solanaAccept({ token: 'usdc', uiAmount: 0.01, feePayer: FEE_PAYER }), CheckoutError);
+	const noPayTo = accept();
+	delete noPayTo.payTo;
+	const prep = await handleCheckout({ action: 'prepare', body: { accept: noPayTo, buyer: PAY_TO } });
+	assert.equal(prep.status, 400);
+	assert.match(prep.body.error_description, /payTo/);
+	const enc = await handleCheckout({ action: 'encode', body: { accept: noPayTo, signed_tx_base64: 'A'.repeat(80), resource_url: 'https://example.com/x' } });
+	assert.equal(enc.status, 400);
+});
+
+test('prepare refuses a zero amount before any RPC call', async () => {
+	const res = await handleCheckout({ action: 'prepare', body: { accept: accept({ amount: '0' }), buyer: PAY_TO } });
+	assert.equal(res.status, 400);
 });
