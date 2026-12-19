@@ -99,9 +99,11 @@ export function prepareSolanaCheckout(args: {
 export function encodeX402Payment(args: {
 	accept: SolanaAccept;
 	signedTxBase64: string;
-	resourceUrl: string;
+	resourceUrl?: string;
+	/** The challenge's ResourceInfo, echoed into the payload (its url is used when resourceUrl is absent). */
+	resource?: { url: string; description?: string; mimeType?: string };
 	builderCode?: BuilderCodeEcho;
-}): { x_payment: string };
+}): { payment_signature: string; x_payment: string };
 
 export function handleCheckout(args: {
 	action: 'prepare' | 'encode' | string;

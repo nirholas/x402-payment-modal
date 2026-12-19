@@ -30,11 +30,14 @@ export interface PayOptions {
 	caps?: SpendingCaps;
 }
 
-/** Settlement details returned by the facilitator on a paid call. */
+/** The seller's PAYMENT-RESPONSE (x402 v2 SettlementResponse), as displayed. Not a signed artifact. */
 export interface PaymentReceipt {
+	success?: boolean;
 	network?: string;
 	transaction?: string;
 	payer?: string;
+	errorReason?: string;
+	errorMessage?: string;
 }
 
 /** SIWX re-entry details when the wallet signed in instead of paying. */
@@ -50,6 +53,8 @@ export interface PayResult {
 	result: unknown;
 	/** Present on a paid call. */
 	payment?: PaymentReceipt;
+	/** True when the seller returned a successful PAYMENT-RESPONSE; false when it sent content without one. */
+	settled?: boolean;
 	/** Present when re-entry happened via SIWX instead of a payment. */
 	siwx?: SiwxReceipt;
 	response: {
@@ -93,6 +98,19 @@ export interface X402Config {
 	theme?: X402Theme;
 	/** Flat map of `--x402-*` design tokens to brand-match at runtime, e.g. `{ '--x402-accent': '#ff5c00' }`. */
 	cssVars?: Record<string, string> | null;
+	/** Extra assets the modal may pay with besides the built-in USDC table. EVM entries need the token's on-chain EIP-712 name/version. */
+	assets?: Array<{ network: string; asset: string; symbol: string; decimals: number; usd?: boolean; name?: string; version?: string }>;
+	/** Longest maxTimeoutSeconds (signature validity) the modal will sign for. Default 900. */
+	maxTimeoutSeconds?: number;
+}
+
+/**
+ * Rejection when the seller reported `settlement_pending`: the payment was
+ * broadcast but not confirmed. Do not pay again; check `payment.transaction`.
+ */
+export interface SettlementPendingError extends Error {
+	code: 'settlement_pending';
+	payment: PaymentReceipt;
 }
 
 /**
