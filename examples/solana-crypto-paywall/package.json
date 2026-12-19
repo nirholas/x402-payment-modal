@@ -2,16 +2,18 @@
   "name": "x402-solana-crypto-paywall",
   "private": true,
   "version": "1.0.0",
-  "description": "Demo: a free crypto-price API paywalled with x402 on Solana, served to the @three-ws/x402-payment-modal. Payout wallet is set at runtime, not from env.",
+  "description": "Demo: a free crypto-price API paywalled with x402 v2 on Solana (@x402/express), served to @three-ws/x402-payment-modal. Payout wallet is set at runtime from this machine only.",
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
     "dev": "node server.mjs"
   },
   "dependencies": {
+    "@solana/web3.js": "^1.98.4",
     "@three-ws/x402-payment-modal": "*",
-    "@solana/web3.js": "^3.2.1",
-    "@solana/spl-token": "^0.4.0",
+    "@x402/core": "2.34.0",
+    "@x402/express": "2.34.0",
+    "@x402/svm": "2.34.0",
     "express": "^5.3.0"
   }
 }

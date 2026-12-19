@@ -197,3 +197,27 @@ test('the example refuses to start without a payee (no default payTo)', () => {
 	assert.throws(() => createApp({ facilitator }), /no default payee/);
 	assert.throws(() => createApp({ payToEvm: 'nope', facilitator }), /not an EVM address/);
 });
+
+test('solana-crypto-paywall example: fails closed without a payee, payee settable from loopback only', async () => {
+	const { createApp: createPaywall } = await import('../examples/solana-crypto-paywall/server.mjs');
+	const svmFacilitator = { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1', extra: { feePayer: 'EwWqGE4ZFKLofuestmU4LDdK7XM1N4ALgdZccwYugwGd' } }], extensions: [], signers: {} }), verify: async () => ({ isValid: false }), settle: async () => ({ success: false }) };
+	const app = await listen(createPaywall({ facilitator: svmFacilitator, fetchPrices: async () => [{ id: 'bitcoin' }] }));
+	try {
+		const post = (body) => fetch(`${app.url}/api/paid/crypto`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+		const unset = await post({ ids: ['btc'] });
+		assert.equal(unset.status, 503);
+		assert.doesNotMatch(await unset.text(), /bitcoin/);
+		const payee = '2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4';
+		const cfg = await fetch(`${app.url}/api/config`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ payTo: payee }) });
+		assert.equal(cfg.status, 200);
+		const res = await post({ ids: ['btc'] });
+		assert.equal(res.status, 402);
+		const pr = decodeBase64Json(res.headers.get('payment-required'));
+		assert.equal(pr.accepts[0].payTo, payee);
+		assert.equal(pr.accepts[0].network, 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1', 'devnet unless mainnet is chosen on purpose');
+		assert.equal(pr.accepts[0].extra.feePayer, 'EwWqGE4ZFKLofuestmU4LDdK7XM1N4ALgdZccwYugwGd', 'fee payer comes from the facilitator');
+		assert.doesNotMatch(await res.text(), /bitcoin/);
+	} finally {
+		await app.close();
+	}
+});

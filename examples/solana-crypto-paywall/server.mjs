@@ -1,74 +1,39 @@
-// Runnable demo: a free crypto-price API paywalled with x402 on Solana, served
-// to the @three-ws/x402-payment-modal you ship on npm.
+// Runnable demo: a free crypto-price API paywalled with x402 v2 on Solana,
+// served to @three-ws/x402-payment-modal.
 //
-// What it proves end-to-end:
-//   1. The published modal (loaded from unpkg in public/index.html) drives the
-//      whole 402 → Phantom connect → sign → settle flow with zero wallet code.
-//   2. A real free API (CoinGecko, no key) is gated behind the payment and only
-//      returned once the USDC payment verifies + settles on Solana mainnet.
-//   3. The payout wallet is set AT RUNTIME from the page — never from a .env or
-//      a source constant. Start the server, paste your address, then pay.
+//   1. The modal (served from this repo's src/) drives 402 -> wallet connect ->
+//      sign -> settle with zero wallet code on the page.
+//   2. CoinGecko prices are released only after the payment verifies AND settles,
+//      enforced by @x402/express (the official x402 v2 seller middleware).
+//   3. The payout wallet is set at runtime from the page. Only requests from
+//      this machine (loopback) may set it, so a deployed copy cannot have its
+//      payee swapped by a stranger. Until it is set, the paid route answers 503.
 //
-// The only "config" that isn't runtime is the facilitator's fee-payer sponsor
-// (a PUBLIC Solana account, not a secret) and the CoinGecko/facilitator URLs.
+// Network: Solana devnet unless SOLANA_NETWORK=mainnet is set on purpose.
+// Facilitator: PayAI (no key) unless X402_FACILITATOR_URL is set. The fee payer
+// comes from the facilitator's /supported answer, not from this file.
 //
-// Run (from inside this package's repo — uses the repo's express + @solana deps):
-//   node examples/solana-crypto-paywall/server.mjs
-//   open http://localhost:4021
-//
-// As a standalone project (outside this repo): `npm install`, then change the
-// two relative imports below to '@three-ws/x402-payment-modal/server/express'
-// and '@three-ws/x402-payment-modal/server'.
+//   node examples/solana-crypto-paywall/server.mjs   -> open http://localhost:4021
 
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { PublicKey } from '@solana/web3.js';
-
-// In-repo: import the package's checkout helpers from source. Standalone: swap
-// these for the published package subpaths (see header).
+import { paymentMiddleware, x402ResourceServer } from '@x402/express';
+import { HTTPFacilitatorClient } from '@x402/core/server';
+import { ExactSvmScheme } from '@x402/svm/exact/server';
+// In-repo: import from source. Standalone: '@three-ws/x402-payment-modal/server/express'.
 import { x402CheckoutRouter } from '../../server/express.js';
-import { solanaAccept, NETWORK_SOLANA_MAINNET } from '../../server/checkout.js';
-
-import {
-	decodePaymentHeader,
-	verifyPayment,
-	settlePayment,
-	encodePaymentResponse,
-} from './facilitator.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 4021;
-
-// The facilitator co-signs Solana settlements as the fee payer. The default
-// below is a PUBLIC sponsor pubkey (it pays the SOL network fee so the buyer
-// needs only USDC), NOT a secret and NOT the payout wallet. Override it with
-// X402_FEE_PAYER_SOLANA to point at the sponsor of whichever facilitator you use.
-const FEE_PAYER = process.env.X402_FEE_PAYER_SOLANA || '2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4';
-
-// A public Solana RPC works for a quick try (rate-limited). Pass a dedicated RPC
-// for anything real. Not a payout/secret — purely network plumbing.
-const SOLANA_RPC_URL = process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com';
-
-// Price per call. USDC has 6 decimals, so $0.01 = 10000 atomic units.
+const NETWORKS = {
+	mainnet: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+	devnet: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1',
+};
 const PRICE_USD = '0.01';
-const PRICE_ATOMIC = '10000';
 
-// ── Runtime merchant config (the whole point of this demo) ───────────────────
-// The payout wallet lives in memory and is set from the page after boot. There
-// is deliberately no env var and no default — until you POST one, the paid
-// endpoint refuses to issue a challenge.
-const merchant = { payTo: null, updatedAt: null };
-
-function isValidSolanaAddress(addr) {
-	if (typeof addr !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)) return false;
-	try {
-		new PublicKey(addr);
-		return true;
-	} catch {
-		return false;
-	}
-}
+const isValidSolanaAddress = (addr) => typeof addr === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr);
+const isLoopback = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 
 // CoinGecko ids the picker offers, plus a few ticker aliases so callers can pass
 // "btc" instead of "bitcoin". Display metadata keeps the UI honest without a
@@ -141,138 +106,109 @@ async function fetchCoinGeckoPrices(ids) {
 }
 
 // ── App ──────────────────────────────────────────────────────────────────────
-const app = express();
-app.use(express.json());
-app.disable('x-powered-by');
+/**
+ * @param {object} cfg
+ * @param {object} cfg.facilitator  FacilitatorClient (HTTPFacilitatorClient in production)
+ * @param {'mainnet'|'devnet'} [cfg.network]
+ * @param {string} [cfg.rpcUrl]     Solana RPC for the checkout router
+ * @param {(ids: string[]) => Promise<object[]>} [cfg.fetchPrices]
+ */
+export function createApp({ facilitator, network = 'devnet', rpcUrl, fetchPrices = fetchCoinGeckoPrices }) {
+	const caip2 = NETWORKS[network];
+	if (!caip2) throw new Error(`SOLANA_NETWORK must be mainnet or devnet, got ${network}`);
+	const merchant = { payTo: null, updatedAt: null };
 
-// The page is same-origin, but keep CORS permissive so the modal works if the
-// demo is embedded from another origin during testing.
-function cors(res) {
-	res.setHeader('Access-Control-Allow-Origin', '*');
-	res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-	res.setHeader('Access-Control-Allow-Headers', 'content-type, x-payment, idempotency-key, x-idempotency-key');
-	res.setHeader('Access-Control-Expose-Headers', 'x-payment-response');
-}
-function jsonError(res, status, code, description) {
-	cors(res);
-	return res.status(status).json({ error: code, error_description: description });
-}
-
-// Solana checkout endpoints the modal POSTs to (prepare + encode). Phantom only
-// signs serialized transactions, so the package builds the SPL transfer here.
-app.options('/api/x402-checkout', (_req, res) => { cors(res); res.status(204).end(); });
-app.all('/api/x402-checkout', x402CheckoutRouter({ rpcUrl: SOLANA_RPC_URL }));
-
-// ── Runtime payout config ─────────────────────────────────────────────────────
-app.options('/api/config', (_req, res) => { cors(res); res.status(204).end(); });
-
-app.get('/api/config', (_req, res) => {
-	cors(res);
-	res.json({
-		configured: Boolean(merchant.payTo),
-		payTo: merchant.payTo,
-		updatedAt: merchant.updatedAt,
-		feePayer: FEE_PAYER,
-		network: 'solana',
-		asset: 'USDC',
-		priceUsd: PRICE_USD,
-		coins: Object.entries(COIN_META).map(([id, m]) => ({ id, ...m })),
+	const app = express();
+	app.disable('x-powered-by');
+	app.use((req, res, next) => {
+		res.setHeader('Access-Control-Allow-Origin', '*');
+		res.setHeader('Access-Control-Allow-Headers', 'content-type, payment-signature');
+		res.setHeader('Access-Control-Expose-Headers', 'PAYMENT-REQUIRED, PAYMENT-RESPONSE');
+		if (req.method === 'OPTIONS') return res.status(204).end();
+		next();
 	});
-});
+	app.use(express.json());
 
-app.post('/api/config', (req, res) => {
-	const payTo = (req.body?.payTo || '').trim();
-	if (!isValidSolanaAddress(payTo)) {
-		return jsonError(res, 400, 'invalid_address', 'payTo must be a valid base58 Solana address');
-	}
-	merchant.payTo = payTo;
-	merchant.updatedAt = new Date().toISOString();
-	cors(res);
-	res.json({ configured: true, payTo: merchant.payTo, updatedAt: merchant.updatedAt });
-});
+	// Solana checkout endpoint the modal POSTs to (prepare). Wallets only sign,
+	// so the package builds the SPL transfer here.
+	app.use('/api/x402-checkout', x402CheckoutRouter({ rpcUrl, devnetRpcUrl: rpcUrl }));
 
-// ── The paid endpoint ─────────────────────────────────────────────────────────
-// GET-less, POST-only so the resource URL (used for facilitator matching) stays
-// query-free. Body: { ids: ["bitcoin", "ethereum", ...] }.
-app.options('/api/paid/crypto', (_req, res) => { cors(res); res.status(204).end(); });
-
-app.post('/api/paid/crypto', async (req, res) => {
-	if (!merchant.payTo) {
-		return jsonError(res, 503, 'payout_not_configured', 'Set a payout address first (POST /api/config { payTo }).');
-	}
-
-	const resourceUrl = `${req.protocol}://${req.get('host')}${req.path}`;
-	const accept = solanaAccept({
-		token: 'usdc',
-		uiAmount: Number(PRICE_USD),
-		payTo: merchant.payTo,
-		feePayer: FEE_PAYER,
-		maxTimeoutSeconds: 60,
-		network: NETWORK_SOLANA_MAINNET,
-	});
-	// solanaAccept omits `resource`; the facilitator matches the signed payload
-	// against it, so advertise the same absolute URL the modal will sign over.
-	accept.resource = resourceUrl;
-
-	const paymentHeader = req.headers['x-payment'];
-
-	// No payment yet → answer with the x402 v2 challenge so the modal opens.
-	if (!paymentHeader) {
-		cors(res);
-		return res.status(402).json({
-			x402Version: 2,
-			error: 'Payment required',
-			resource: {
-				url: resourceUrl,
-				description: 'Live crypto prices (CoinGecko) — pay $0.01 USDC on Solana.',
-				mimeType: 'application/json',
-			},
-			accepts: [accept],
+	app.get('/api/config', (_req, res) => {
+		res.json({
+			configured: Boolean(merchant.payTo),
+			payTo: merchant.payTo,
+			updatedAt: merchant.updatedAt,
+			network: caip2,
+			asset: 'USDC',
+			priceUsd: PRICE_USD,
+			coins: Object.entries(COIN_META).map(([id, m]) => ({ id, ...m })),
 		});
-	}
+	});
+	app.post('/api/config', (req, res) => {
+		if (!isLoopback(req)) {
+			return res.status(403).json({ error: 'forbidden', error_description: 'the payout wallet can only be set from this machine' });
+		}
+		const payTo = String(req.body?.payTo || '').trim();
+		if (!isValidSolanaAddress(payTo)) {
+			return res.status(400).json({ error: 'invalid_address', error_description: 'payTo must be a valid base58 Solana address' });
+		}
+		merchant.payTo = payTo;
+		merchant.updatedAt = new Date().toISOString();
+		res.json({ configured: true, payTo, updatedAt: merchant.updatedAt });
+	});
 
-	try {
-		// 1. Verify the signed payment matches what we offered (facilitator-checked).
-		const paymentPayload = decodePaymentHeader(paymentHeader);
-		await verifyPayment({ paymentPayload, requirement: accept });
+	// Fail closed: no payee, no challenge and no content.
+	app.post('/api/paid/crypto', (req, res, next) => {
+		if (!merchant.payTo) {
+			return res.status(503).json({ error: 'payout_not_configured', error_description: 'Set a payout address first (POST /api/config from this machine).' });
+		}
+		next();
+	});
 
-		// 2. Do the paid work BEFORE settling. If the live feed is down we throw a
-		//    503 here and never settle — the buyer keeps their funds and can retry.
+	const server = new x402ResourceServer(facilitator).register(caip2, new ExactSvmScheme());
+	app.use(
+		paymentMiddleware(
+			{
+				'POST /api/paid/crypto': {
+					accepts: { scheme: 'exact', price: `$${PRICE_USD}`, network: caip2, payTo: () => merchant.payTo, maxTimeoutSeconds: 60 },
+					description: `Live crypto prices (CoinGecko), $${PRICE_USD} USDC on Solana.`,
+					mimeType: 'application/json',
+				},
+			},
+			server,
+		),
+	);
+
+	// Runs only after the payment verified; @x402/express settles before the
+	// response is released and withholds it if settlement fails.
+	app.post('/api/paid/crypto', async (req, res) => {
 		const ids = normalizeIds(req.body?.ids);
 		if (!ids.length) {
-			return jsonError(res, 400, 'invalid_request', 'provide a non-empty `ids` array of CoinGecko ids');
+			return res.status(400).json({ error: 'invalid_request', error_description: 'provide a non-empty `ids` array of CoinGecko ids' });
 		}
-		const coins = await fetchCoinGeckoPrices(ids);
+		try {
+			const coins = await fetchPrices(ids);
+			res.setHeader('cache-control', 'no-store');
+			res.json({ asof: new Date().toISOString(), base: 'usd', source: 'coingecko', coins });
+		} catch (err) {
+			res.status(err.status || 503).json({ error: err.code || 'data_unavailable', error_description: err.message });
+		}
+	});
 
-		// 3. Settle on-chain. Only now does USDC actually move.
-		const settled = await settlePayment({ paymentPayload, requirement: accept });
+	app.use('/modal', express.static(join(__dirname, '../../src')));
+	app.use(express.static(join(__dirname, 'public')));
+	return app;
+}
 
-		cors(res);
-		res.setHeader('x-payment-response', encodePaymentResponse(settled));
-		res.setHeader('cache-control', 'no-store');
-		res.json({
-			asof: new Date().toISOString(),
-			base: 'usd',
-			source: 'coingecko',
-			coins,
-			paidWith: { network: 'solana', asset: 'USDC', amount: PRICE_USD, payTo: merchant.payTo },
-		});
-	} catch (err) {
-		return jsonError(res, err.status || 502, err.code || 'payment_failed', err.message || 'payment failed');
-	}
-});
-
-// Static demo page.
-app.use(express.static(join(__dirname, 'public')));
-
-app.listen(PORT, () => {
-	console.log('');
-	console.log('  x402 Solana crypto paywall — demo');
-	console.log(`  ▸ open            http://localhost:${PORT}`);
-	console.log(`  ▸ paid endpoint   POST /api/paid/crypto`);
-	console.log(`  ▸ checkout router /api/x402-checkout (prepare + encode)`);
-	console.log(`  ▸ payout wallet   set it at runtime in the page (POST /api/config)`);
-	console.log(`  ▸ fee payer       ${FEE_PAYER} (public facilitator sponsor)`);
-	console.log(`  ▸ Solana RPC      ${SOLANA_RPC_URL}`);
-	console.log('');
-});
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	const network = process.env.SOLANA_NETWORK || 'devnet';
+	const app = createApp({
+		network,
+		rpcUrl: process.env.SOLANA_RPC_URL,
+		facilitator: new HTTPFacilitatorClient({ url: process.env.X402_FACILITATOR_URL || 'https://facilitator.payai.network' }),
+	});
+	app.listen(PORT, '127.0.0.1', () => {
+		console.log(`x402 Solana crypto paywall (${network}) on http://localhost:${PORT}`);
+		console.log('  set the payout wallet in the page, then pay');
+	});
+}

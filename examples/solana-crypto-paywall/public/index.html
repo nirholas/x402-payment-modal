@@ -7,13 +7,13 @@
   <meta name="description" content="Pay $0.01 USDC on Solana to unlock live crypto prices — a demo of the @three-ws/x402-payment-modal npm package." />
 
   <!--
-    The payment modal is loaded straight from npm (unpkg) so this page exercises
-    the EXACT artifact we publish. Pinned to a version per the package's own
-    security guidance; bump it to test a new release.
+    The payment modal is served from this repo's src/ by server.mjs. The npm
+    build 1.2.1 still speaks x402 v1 (X-PAYMENT) and cannot pay this v2 seller;
+    pin a published release newer than 1.3.0 here once one exists.
   -->
   <script
     type="module"
-    src="https://unpkg.com/@three-ws/x402-payment-modal@1.2.0"
+    src="/modal/index.js"
     data-x402-brand-name="Crypto Prices"
     data-x402-brand-url="https://example.com"
     data-x402-footer-note="x402 · Solana · settled onchain"></script>
