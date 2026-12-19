@@ -4,14 +4,14 @@ The modal's **EVM** path signs EIP-3009 typed-data in the browser and never call
 your server. The **Solana** path needs a small endpoint because Phantom signs
 serialized transactions but doesn't build instructions: this module builds the
 SPL `transferChecked` the buyer signs, then wraps the signed transaction into the
-base64 `X-PAYMENT` envelope the x402 facilitator expects.
+base64 `PAYMENT-SIGNATURE` envelope (x402 v2 `PaymentPayload`) the seller expects. The browser modal now builds that envelope itself and only uses `prepare`.
 
 > If you only accept Base/EVM USDC, you don't need any of this.
 
 ## Install peer deps
 
 ```bash
-npm install @solana/web3.js @solana/spl-token
+npm install @solana/web3.js
 ```
 
 ## Mount it
@@ -53,7 +53,7 @@ const { status, body } = await handleCheckout({
 | Export | Description |
 | --- | --- |
 | `prepareSolanaCheckout({ accept, buyer, rpcUrl?, devnetRpcUrl? })` | Build the partially-signed v0 transaction the buyer signs. |
-| `encodeX402Payment({ accept, signedTxBase64, resourceUrl, builderCode? })` | Wrap the signed tx into the base64 `X-PAYMENT` envelope. |
+| `encodeX402Payment({ accept, signedTxBase64, resourceUrl, builderCode? })` | Wrap the signed tx into the base64 `PAYMENT-SIGNATURE` envelope. |
 | `handleCheckout({ action, body, options? })` | Route `prepare`/`encode`; returns `{ status, body }`. |
 | `CheckoutError` | `Error` subclass with `.status` and `.code`. |
 | `isSolanaNetwork(network)` | CAIP-2 / `solana` alias check. |

@@ -25,7 +25,7 @@ import {
 
 - **EVM (EIP-3009):** the browser wallet signs an EIP-712 typed-data
   authorization entirely client-side. No funds move at signing time, and no
-  server is contacted. The signature becomes the `X-PAYMENT` header directly.
+  server is contacted. The signature becomes the `PAYMENT-SIGNATURE` header directly.
 - **Solana:** Phantom only signs *serialized transactions*, not arbitrary typed
   data. Something has to build that transaction. The server builds a partially
   signed `transferChecked` v0 transaction (`prepare`), the buyer signs it, then
@@ -39,7 +39,7 @@ The Solana helpers require these **optional** peer deps. Install them only if yo
 mount the Solana checkout:
 
 ```bash
-npm install @solana/web3.js@^1.95 @solana/spl-token@^0.4
+npm install @solana/web3.js
 ```
 
 EVM-only sites can skip this entirely.
@@ -250,7 +250,7 @@ Response:
 { "x_payment": "eyJ4NDAyVmVyc2lvbiI6Mn0...base64-envelope..." }
 ```
 
-The client puts `x_payment` into the `X-PAYMENT` header and retries the original
+The client puts `x_payment` into the `PAYMENT-SIGNATURE` header and retries the original
 request.
 
 ## Building the 402 challenge: `solanaAccept`
@@ -285,7 +285,7 @@ decimals). `feePayer` is the facilitator sponsor that pays the SOL network fee.
 |----------------------------|------------------------------------------------------------------------|
 | `solanaAccept(args)`       | Build one Solana `accept` entry for a 402 challenge (see above).        |
 | `prepareSolanaCheckout(args)` | Build the partially-signed v0 transaction the buyer signs.          |
-| `encodeX402Payment(args)`  | Wrap the buyer-signed tx into the base64 `X-PAYMENT` envelope.         |
+| `encodeX402Payment(args)`  | Wrap the buyer-signed tx into the base64 `PAYMENT-SIGNATURE` envelope.         |
 | `handleCheckout(args)`     | Route `prepare`/`encode`; returns `{ status, body }`.                  |
 | `CheckoutError`            | `Error` subclass with `.status` and `.code`; mapped to HTTP by router. |
 | `isSolanaNetwork(network)` | `true` for Solana mainnet/devnet network identifiers.                  |

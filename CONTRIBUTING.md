@@ -44,7 +44,7 @@ environment per the comments in `test/token2022.integration.test.js`.
    doc must actually run; every link must resolve.
 3. **Keep the client dependency-free.** The `.` export must not gain a runtime
    dependency. Crypto helpers are lazy-loaded from a CDN on demand only.
-4. **Keep peer deps optional.** `@solana/web3.js`, `@solana/spl-token`, `express`,
+4. **Keep peer deps optional.** `@solana/web3.js`, `express`,
    and `react` stay in `peerDependenciesMeta` as `optional: true`.
 5. **Update the types.** A public API change must update the relevant `types/*.d.ts`.
 6. **Document it.** A new option, export, or subpath updates the matching doc in

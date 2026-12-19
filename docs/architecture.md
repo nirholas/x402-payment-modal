@@ -14,7 +14,7 @@ see the [API reference](./api-reference.md). For the Solana checkout backend, se
 
 > The merchant answers an unpaid request with **HTTP 402** describing what it
 > wants; the modal makes the user **sign** a payment matching that description;
-> the modal **retries** the same request with an `X-PAYMENT` header; the merchant
+> the modal **retries** the same request with an `PAYMENT-SIGNATURE` header; the merchant
 > **settles** the payment and returns the real result.
 
 The package never holds funds and never moves money on its own. It only produces
@@ -34,7 +34,7 @@ These map directly to the four visible modal steps:
 | `discover`  | Confirming price     | Probe the endpoint, parse the 402 challenge, render price + network.         |
 | `connect`   | Connect wallet       | Detect Phantom / EVM wallet, let the user pick and connect one.              |
 | `authorize` | Authorize payment    | Produce a signed payment (EVM EIP-3009 typed-data, or Solana signed tx).     |
-| `verify`    | Verify & complete    | Re-send the request with `X-PAYMENT`; merchant settles; show receipt.        |
+| `verify`    | Verify & complete    | Re-send the request with `PAYMENT-SIGNATURE`; merchant settles; show receipt.        |
 
 Each step is rendered as a `.x402-step` element and carries `.x402-active`,
 `.x402-done`, or `.x402-error` modifiers as it progresses. See
@@ -73,7 +73,7 @@ EVM stablecoin payments (e.g. USDC on Base) use **EIP-3009** "transfer with
 authorization." The browser wallet (MetaMask or any injected EIP-1193 provider)
 signs an EIP-712 typed-data authorization. This is a pure signature — **no funds
 move at signing time and no server call is made.** The signed authorization
-becomes the `X-PAYMENT` header; the merchant's facilitator submits it on-chain
+becomes the `PAYMENT-SIGNATURE` header; the merchant's facilitator submits it on-chain
 when it settles.
 
 Because the signature is generated entirely in the browser, **EVM-only sites need
@@ -94,14 +94,14 @@ flow:
 4. Phantom signs the transaction (`signTransaction`).
 5. Client posts the signed tx to `?action=encode`; the server wraps it into a
    base64 x402 v2 payment envelope and returns `x_payment`.
-6. That envelope becomes the `X-PAYMENT` header on the retry.
+6. That envelope becomes the `PAYMENT-SIGNATURE` header on the retry.
 
 See [server setup](./server-setup.md) for mounting `prepare`/`encode`.
 
 ## Retry, settle, and the 429 auto-retry
 
 Once a signed payment exists, the modal re-issues the original request with the
-`X-PAYMENT` header attached. Outcomes:
+`PAYMENT-SIGNATURE` header attached. Outcomes:
 
 - **2xx** — the merchant accepted and settled the payment. The modal parses the
   body (JSON or text), extracts any `payment`/receipt metadata from the response,
@@ -109,7 +109,7 @@ Once a signed payment exists, the modal re-issues the original request with the
 - **HTTP 429 (throttled)** — the facilitator was rate-limited. **Payment is not
   settled until the merchant call actually succeeds**, so it is safe to re-send
   the *same* signed payment. The modal auto-retries up to **2 additional times**
-  with the identical `X-PAYMENT` payload before surfacing an error.
+  with the identical `PAYMENT-SIGNATURE` payload before surfacing an error.
 - **Other 4xx/5xx** — surfaced as an error in the modal (and via the
   `x402:error` event), with the reservation rolled back if
   [spending caps](./spending-caps.md) were in play.
@@ -142,10 +142,11 @@ re-prompting the wallet: re-signing is unnecessary and would annoy the user.
   |            |<------------------ tx_base64, blockhash --|                |
   |            | signTransaction ------------------------------------------>|
   |            |<-------------------------------- signed tx                  |
-  |            | POST ?action=encode --------------------->|                |
-  |            |<------------------------- x_payment ------|                |
+  |            | (the browser checks the tx before signing and builds   |
+  |            |  the PAYMENT-SIGNATURE payload itself; ?action=encode   |
+  |            |  stays for callers that want the server to do it)       |
   |            |                    |                      |                |
-  |            | [verify] retry with X-PAYMENT             |                |
+  |            | [verify] retry with PAYMENT-SIGNATURE     |                |
   |            |------------------->|                      |                |
   |            |  (429? re-send same payment, up to 2x)    |                |
   |            |   200 + result + receipt                  |                |
@@ -170,7 +171,7 @@ rolled back. Callers should treat `cancelled` as a no-op, not a failure.
 - **Server:** optional, only for the Solana rail. Exposed at
   `@three-ws/x402-payment-modal/server` (framework-agnostic) with Express
   (`./server/express`) and Vercel (`./server/vercel`) adapters. Peer deps
-  `@solana/web3.js` + `@solana/spl-token` (and `express` for that adapter) are
+  `@solana/web3.js` (and `express` for that adapter) are
   optional — install only when you mount the checkout.
 - **React:** optional bindings at `@three-ws/x402-payment-modal/react`
   (`X402Button`, `useX402`) that dynamically import the browser core on first use,

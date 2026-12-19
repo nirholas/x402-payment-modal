@@ -28,16 +28,57 @@ The package also ships a **server** checkout adapter for the Solana rail
 ```
 
 That's the whole integration. Clicking the button opens the modal, runs the
-payment, calls your endpoint with the signed `X-PAYMENT` header, and fires an
+payment, calls your endpoint with the signed `PAYMENT-SIGNATURE` header, and fires an
 `x402:result` event with the response.
 
----
+> The newest npm build (1.2.1) still speaks x402 v1 (`X-PAYMENT`) and cannot pay
+> an x402 v2 seller. This repository's source is x402 v2; it needs a new npm
+> release (the owner's call) before the unpkg one-liner above pays v2 sellers.
+
+## x402 v2, what the modal checks, and what it needs from the seller
+
+- **Wire format: x402 v2 only.** The modal reads the base64 `PAYMENT-REQUIRED`
+  header (a v2 JSON body is accepted as a fallback), sends `PAYMENT-SIGNATURE`
+  with the chosen `accepts` entry echoed verbatim in `accepted`, and reads
+  `PAYMENT-RESPONSE`. A v1 challenge (`x402Version: 1`, `X-PAYMENT`) is refused.
+- **CORS (cross-origin sellers).** A browser can only pay if the seller sends
+  `Access-Control-Expose-Headers: PAYMENT-REQUIRED, PAYMENT-RESPONSE` and allows
+  `payment-signature` in `Access-Control-Allow-Headers`. Without the first, the
+  modal can't read the price; it says so in the error.
+- **Networks and assets it pays with.** USDC only, unless the host adds an asset
+  with `configure({ assets })`: Base (`eip155:8453`), Arbitrum (`eip155:42161`),
+  Optimism (`eip155:10`), Base Sepolia (`eip155:84532`), Solana mainnet and
+  devnet; plus the THREE SPL token on Solana mainnet. Anything else is refused
+  before a wallet is opened.
+- **EVM signing (EIP-3009 `transferWithAuthorization`).** The EIP-712 domain in
+  the 402 (`extra.name`/`extra.version`) must equal the token's on-chain value:
+  `"USD Coin"`/`"2"` for USDC on Base, Arbitrum and Optimism, `"USDC"`/`"2"` on
+  Base Sepolia. A mismatched or missing domain is refused, never "fixed". Each
+  payment gets 32 random nonce bytes; `validBefore` is now + `maxTimeoutSeconds`,
+  and entries asking for more than 900 s are refused. Permit2 entries are skipped.
+- **Solana.** The checkout backend builds the transaction; the browser decodes
+  it and refuses to ask the wallet unless it is exactly ComputeBudget limit and
+  price, one `TransferChecked` of the price to the payee's token account, and
+  Memo/Lighthouse instructions, with the facilitator's `extra.feePayer` as fee
+  payer, no other signer and no lookup tables.
+- **Untrusted seller text.** Token symbols come from the modal's own table, never
+  the seller. `resource.description` is shown escaped and labelled as the
+  seller's words. The payee address and network are on every wallet button
+  before anything is signed.
+- **Outcomes.** A settled `PAYMENT-RESPONSE` shows the receipt with an explorer
+  link. `settlement_pending` shows the broadcast transaction and no "Try again",
+  because the money may still move. After a network error or 5xx, "Try again"
+  re-sends the same signed payment instead of signing a new one.
+- **Receipt.** The receipt is a display of the seller's `PAYMENT-RESPONSE`, not
+  a signed artifact. The modal can't prove settlement; the seller's facilitator
+  does. Nothing here is post-quantum: the payment signatures are secp256k1
+  (EVM) and Ed25519 (Solana), as the USDC contracts and Solana require.
 
 ## Why
 
 x402 lets any HTTP endpoint charge a micropayment per call: the server answers an
 unpaid request with `402` and a list of accepted payments; the client pays and
-retries with an `X-PAYMENT` header. The protocol is simple. The *wallet UX* is
+retries with an `PAYMENT-SIGNATURE` header. The protocol is simple. The *wallet UX* is
 not. This package is the missing front end: a single, framework-agnostic modal
 that handles wallet detection, chain switching, signing, settlement, errors,
 throttle retries, and the receipt, so you ship a paid endpoint in minutes.
@@ -87,6 +128,12 @@ Both render a drop-in modal; choose by how much you need.
 | SIWX re-entry, spending caps, builder-code echo | Yes | Yes |
 | Footprint | Larger (more surface) | Smaller, fewer knobs |
 
+Both carry the same x402 v2 payment core (`src/protocol.js`: the asset and
+EIP-712 domain checks, the Solana transaction check, `settlement_pending`
+handling), kept in sync by hand. `x402-modal` is an older, smaller fork of this
+client and has no backend of its own, so its Solana path needs this package's
+checkout router hosted somewhere. `x402-agent-wallet` depends on this package.
+
 **Rule of thumb:** if you take Solana payments and want the checkout backend
 included, want a React component, a token picker, or support for more wallets
 than Phantom, use **this** package. If you only need a small paywall button and
@@ -102,9 +149,9 @@ optional.
 | --- | --- | --- |
 | `.` | `@three-ws/x402-payment-modal` | nothing (browser) |
 | `./min` | `@three-ws/x402-payment-modal/min` | nothing (pre-minified bundle) |
-| `./server` | `@three-ws/x402-payment-modal/server` | `@solana/web3.js`, `@solana/spl-token` |
+| `./server` | `@three-ws/x402-payment-modal/server` | `@solana/web3.js` |
 | `./server/express` | `@three-ws/x402-payment-modal/server/express` | + `express` |
-| `./server/vercel` | `@three-ws/x402-payment-modal/server/vercel` | `@solana/web3.js`, `@solana/spl-token` |
+| `./server/vercel` | `@three-ws/x402-payment-modal/server/vercel` | `@solana/web3.js` |
 | `./react` | `@three-ws/x402-payment-modal/react` | `react` |
 
 ---
@@ -139,13 +186,13 @@ The core client has **no runtime dependencies**. The other subpaths declare
 
 | You use… | Install |
 | --- | --- |
-| `./server` or `./server/vercel` (Solana checkout) | `@solana/web3.js @solana/spl-token` |
-| `./server/express` | `@solana/web3.js @solana/spl-token express` |
+| `./server` or `./server/vercel` (Solana checkout) | `@solana/web3.js` |
+| `./server/express` | `@solana/web3.js express` |
 | `./react` | `react` (you already have it) |
 
 ```bash
 # Solana checkout server
-npm install @solana/web3.js @solana/spl-token
+npm install @solana/web3.js
 # …and express if you use the Express adapter
 npm install express
 ```
@@ -214,7 +261,8 @@ Three independent pieces, each optional except the client:
 - **Client** (`.` / `./min`): renders the modal, detects wallets, drives the
   `402 → sign → settle` flow. Zero runtime deps.
 - **Server adapter** (`./server*`): Solana only. Builds the SPL transfer the
-  wallet signs and wraps it into the `X-PAYMENT` envelope. EVM never touches it.
+  wallet signs (it is a transaction builder, not a seller or facilitator: it
+  never verifies or settles anything). EVM never touches it.
 - **React wrapper** (`./react`): `X402Button` + `useX402`, SSR-safe.
 
 ```mermaid
@@ -228,13 +276,15 @@ flowchart TD
     F -->|EVM| G[sign EIP-3009 typed-data\nbrowser only, no server]
     F -->|Solana| H[POST ./server ?action=prepare]
     H --> I[Wallet signs the v0 tx]
-    I --> J[POST ./server ?action=encode → X-PAYMENT]
-    G --> K[verify: retry with X-PAYMENT]
+    I --> J[build PAYMENT-SIGNATURE payload in the browser]
+    G --> K[verify: retry with PAYMENT-SIGNATURE]
     J --> K
     K --> L{settled?}
     L -->|429 throttle| K
-    L -->|2xx| M[receipt + result → resolve PayResult]
-    L -->|4xx/5xx| N[error + roll back any cap reservation]
+    L -->|2xx + PAYMENT-RESPONSE| M[receipt + result → resolve PayResult]
+    L -->|settlement_pending| P[show tx link, never sign again]
+    L -->|402 rejected| N[error + roll back any cap reservation]
+    L -->|5xx / network error| Q[keep the signed payload; Try again re-sends it]
 ```
 
 Full walkthrough in [docs/architecture.md](docs/architecture.md).
@@ -313,6 +363,8 @@ configure({
 | `cssVars` | none | `null` (use built-in tokens) |
 | `builderCode.wallet` / `.service` | `data-x402-builder-wallet` / `-builder-service` | `''` (no self-attribution); see the npm note below |
 | `esm.solanaWeb3` / `esm.nobleHashesSha3` | none | pinned esm.sh URLs |
+| `assets` | none | `[]`: extra `{ network, asset, symbol, decimals, usd?, name?, version? }` entries the modal may pay with (EVM entries need the token's on-chain EIP-712 `name`/`version`) |
+| `maxTimeoutSeconds` | none | `900`: the longest signature validity the modal will sign for |
 
 `theme` is `'auto' | 'light' | 'dark'`; `cssVars` is a flat map of `--x402-*`
 design tokens (e.g. `{ '--x402-accent': '#ff5c00', '--x402-radius': '8px' }`) for
@@ -337,8 +389,14 @@ EVM/Base path needs no third-party code at all.)
 ## Server (Solana only)
 
 A Solana wallet signs a serialized transaction but does not build its
-instructions, so the Solana path needs a tiny endpoint to build the SPL transfer and wrap the signed
-tx into the `X-PAYMENT` envelope. The package ships it.
+instructions, so the Solana path needs a tiny endpoint to build the SPL transfer.
+The package ships it. It is a transaction builder, not a seller or facilitator:
+it never verifies, settles or reports a payment. The transaction it builds has a
+ComputeBudget limit and price, one `TransferChecked`, and a Memo (the seller's
+`extra.memo` or 16 random bytes), and never references the facilitator's fee
+payer in an instruction (scheme_exact_svm §2.1.1), so the payee's token account
+must already exist: prepare answers `409 payto_token_account_missing` otherwise.
+`payTo` and `extra.feePayer` are required; there are no defaults.
 
 **Express:**
 
@@ -468,22 +526,23 @@ injected EVM wallet (EIP-6963 or `window.ethereum`).
 ## Security
 
 - Payments are signed in the user's wallet. This package never sees a private
-  key. The Solana checkout server only builds an unsigned transaction and base64-
-  wraps the user-signed one; it cannot move funds.
+  key. The Solana checkout server only builds an unsigned transaction, and the
+  browser checks it before the wallet is asked; it cannot move funds.
 - **SIWX** re-entry is a gasless CAIP-122 signature, never a transfer. The client
   detects the offer, signs, and submits the proof; the **server** must verify the
   nonce/domain/expiry/signature and check the entitlement (see
   [docs/siwx.md](docs/siwx.md)).
 - Spending caps are a **client-side guardrail**, not a security boundary: a user
   can clear `localStorage`. Enforce real limits server-side.
-- Pin the script to a version or self-host it for production (the lazily-loaded
-  crypto helpers can be repointed at a mirror via `configure({ esm })` to satisfy
-  a strict CSP).
-- The settlement response (`X-PAYMENT-RESPONSE`) comes from the paid endpoint and
+- Pin the script to a version or self-host it for production. The Solana path
+  imports `@solana/web3.js` from a CDN (esm.sh, then jsDelivr/Skypack) at payment
+  time, and that code runs with the page's privileges. For production, self-host
+  it and point `configure({ esm })` at your copy.
+- The settlement response (`PAYMENT-RESPONSE`) comes from the paid endpoint and
   is treated as untrusted: since 1.3.0 the transaction id is validated and
   HTML-escaped before it is shown in the receipt.
 - The client cannot prove that a payment settled. Your endpoint (or its
-  facilitator) must verify and settle the `X-PAYMENT` before returning the paid
+  facilitator) must verify and settle the `PAYMENT-SIGNATURE` before returning the paid
   result.
 
 ## FAQ & troubleshooting
@@ -493,7 +552,7 @@ injected EVM wallet (EIP-6963 or `window.ethereum`).
 A JavaScript package that puts a checkout in front of any endpoint speaking the
 [x402](https://x402.org) protocol. You point it at a URL that answers `402
 Payment Required`; it reads the price, connects the buyer's wallet, has them
-sign, retries the request with the `X-PAYMENT` header, and hands your code the
+sign, retries the request with the `PAYMENT-SIGNATURE` header, and hands your code the
 paid response.
 
 ### Which wallets, chains and tokens does it support?

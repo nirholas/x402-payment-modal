@@ -70,69 +70,54 @@ charging for.
 
 A paid endpoint follows the x402 contract:
 
-1. **No `X-PAYMENT` header →** respond `402` with a challenge describing what you
+1. **No `PAYMENT-SIGNATURE` header →** respond `402` with a challenge describing what you
    accept.
-2. **Valid `X-PAYMENT` header →** verify + settle it with an x402 facilitator,
-   do the work, and return `200` with an `X-PAYMENT-RESPONSE` header.
+2. **Valid `PAYMENT-SIGNATURE` header →** verify + settle it with an x402 facilitator,
+   do the work, and return `200` with an `PAYMENT-RESPONSE` header.
 
-Here's the challenge half (the part the modal reads). Create `server.js`:
+Don't hand-write this: the official `@x402/express` middleware does the whole
+contract (challenge, matching the payment to *your* price and payee, verify,
+settle, and withholding the response if settlement fails). Create `server.js`:
 
 ```js
 import express from 'express';
+import { paymentMiddleware, x402ResourceServer } from '@x402/express';
+import { HTTPFacilitatorClient } from '@x402/core/server';
+import { ExactEvmScheme } from '@x402/evm/exact/server';
 
 const app = express();
 app.use(express.json());
 
-// Atomic USDC is 6-decimal: 10000 = $0.01.
-const PRICE_ATOMIC = '10000';
+// Browsers can only pay a cross-origin seller that exposes these headers.
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'content-type, payment-signature');
+  res.setHeader('Access-Control-Expose-Headers', 'PAYMENT-REQUIRED, PAYMENT-RESPONSE');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 
-function challenge(req) {
-  const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
-  return {
-    x402Version: 2,
-    error: 'X-PAYMENT header is required',
-    resource: { url, description: 'Summarize text', mimeType: 'application/json' },
-    accepts: [
-      {
-        scheme: 'exact',
-        network: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', // Solana mainnet
-        amount: PRICE_ATOMIC,
-        asset: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC mint
-        payTo: 'REPLACE_WITH_YOUR_SOLANA_ADDRESS',
-        maxTimeoutSeconds: 60,
-        extra: {
-          name: 'USDC',
-          decimals: 6,
-          // The facilitator sponsor that pays the SOL network fee so the buyer
-          // needs only USDC. Provided by your x402 facilitator.
-          feePayer: 'REPLACE_WITH_FACILITATOR_FEE_PAYER',
-        },
-      },
-    ],
-  };
-}
+const facilitator = new HTTPFacilitatorClient({ url: 'https://x402.org/facilitator' });
+const server = new x402ResourceServer(facilitator).register('eip155:84532', new ExactEvmScheme());
+
+app.use(paymentMiddleware({
+  'POST /paid/summarize': {
+    // Base Sepolia (testnet). Use eip155:8453 for Base mainnet on purpose.
+    accepts: { scheme: 'exact', price: '$0.01', network: 'eip155:84532', payTo: process.env.PAY_TO },
+    description: 'Summarize text',
+    mimeType: 'application/json',
+  },
+}, server));
 
 app.post('/paid/summarize', (req, res) => {
-  const xPayment = req.get('X-PAYMENT');
-  if (!xPayment) {
-    return res.status(402).json(challenge(req));
-  }
-
-  // 1. Verify + settle `xPayment` with your x402 facilitator here.
-  //    (See the x402 spec — facilitator /verify and /settle.)
-  // 2. Do the actual work:
-  const summary = `Summary of: ${String(req.body?.text || '').slice(0, 40)}…`;
-
-  // 3. Return the result. Attach the base64 settlement as X-PAYMENT-RESPONSE.
-  res.json({ summary });
+  res.json({ summary: `Summary of: ${String(req.body?.text || '').slice(0, 40)}…` });
 });
 
 app.listen(3000, () => console.log('http://localhost:3000'));
 ```
 
-> Verifying and settling the `X-PAYMENT` payload against a facilitator is the
-> server's responsibility and is beyond this modal's scope — see the
-> [x402 spec](https://x402.org). The modal's job is everything on the client.
+`examples/server-express/` in this repo is a complete version with a Solana
+option, and `test/attacks.test.js` runs the x402 attack table against it.
 
 Point your button's `data-x402-endpoint` at `http://localhost:3000/paid/summarize`
 and the modal will read your real price.
@@ -147,7 +132,7 @@ transactions, so the modal calls a small endpoint to build the transfer and wrap
 the signed tx. The package ships it — mount it in the same server:
 
 ```bash
-npm install @solana/web3.js @solana/spl-token
+npm install @solana/web3.js
 ```
 
 ```js

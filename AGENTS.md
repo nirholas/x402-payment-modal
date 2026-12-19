@@ -13,12 +13,13 @@ Operating notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and ot
 
 ## Repository layout
 
-- `src/index.js`: the whole browser client (modal UI, wallet discovery, the 402, sign, settle flow, SIWX, spending caps). No runtime dependencies; the Solana and hashing helpers are loaded from a CDN only when a payment is attempted.
+- `src/index.js`: the browser client (modal UI, wallet discovery, the 402, sign, settle flow, SIWX, spending caps). No runtime dependencies; the Solana and hashing helpers are loaded from a CDN only when a payment is attempted.
+- `src/protocol.js`: the x402 v2 buyer core (headers, known assets and EIP-712 domains, what the modal refuses to sign, the Solana transaction check). nirholas/x402-modal carries a copy; keep the two in sync.
 - `server/checkout.js`: framework-agnostic Solana checkout (`prepareSolanaCheckout`, `encodeX402Payment`, `handleCheckout`, `solanaAccept`). `server/express.js` and `server/vercel.js` are thin adapters over it.
 - `react/index.js`: `X402Button` and `useX402`; imports the browser core on first use so it is safe under server rendering.
 - `types/`: type declarations for the client and the server subpaths.
 - `build.mjs`: esbuild script that writes `dist/x402.js` and `dist/x402.min.js` (`dist/` is gitignored and built on publish).
-- `test/`: `node:test` suites. `client.test.js` covers the browser entry (and drives a real Chromium against a real 402 response when Playwright is installed, otherwise that part is skipped); `server.test.js` covers the checkout logic offline; `token2022.integration.test.js` needs a Solana RPC and is skipped without one.
+- `test/`: `node:test` suites. `protocol.test.js` covers the refusal rules and wire format; `e2e.test.js` pays a real `@x402/express` seller from a happy-dom modal with real signatures; `attacks.test.js` runs the x402 attack table A1–A14 against `examples/server-express`; `client.test.js` covers the browser entry (and drives a real Chromium against a real 402 response when Playwright is installed, otherwise that part is skipped); `server.test.js` covers the checkout logic offline; `token2022.integration.test.js` needs a Solana RPC and is skipped without one.
 - `docs/`, `examples/`, `TUTORIAL.md`: the guides and runnable samples the README links to.
 - `plugins/x402-payment-modal-kit/`: a Claude Code plugin with an integration skill for this package.
 
@@ -29,7 +30,8 @@ Add or update a test next to the code you change.
 - The source here is version 1.3.0. The newest npm build is 1.2.1 and is published from a different copy of the code, with different defaults: npm sets `brand` to three.ws and a default `builderCode`; this source defaults both to empty. Do not "fix" one to match the other without being asked.
 - `VERSION` in `src/index.js` and `version` in `package.json` must match; a test enforces it.
 - The server adapter is Solana only. EVM payments are signed entirely in the browser with EIP-3009 and never touch it.
-- `X-PAYMENT-RESPONSE` comes from the paid endpoint. Anything read from it is untrusted and must be validated and escaped before it reaches the DOM.
+- The modal speaks x402 v2 only (`PAYMENT-REQUIRED` / `PAYMENT-SIGNATURE` / `PAYMENT-RESPONSE`). The npm 1.2.1 build is still v1.
+- `PAYMENT-RESPONSE` comes from the paid endpoint. Anything read from it is untrusted and must be validated and escaped before it reaches the DOM.
 - The client cannot prove settlement. Verification and settlement belong to the paid endpoint or its facilitator.
 - Spending caps are a browser-side guardrail, not a security boundary.
 - Do not publish to npm or push a `v*` tag; releases are the owner's call.
