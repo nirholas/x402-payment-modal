@@ -16,17 +16,17 @@ importers:
         specifier: ^3.2.1
         version: 3.2.1(bufferutil@4.2.0)(utf-8-validate@6.1.0)
       '@x402/core':
-        specifier: 2.34.0
-        version: 2.34.0
+        specifier: 2.35.0
+        version: 2.35.0
       '@x402/evm':
-        specifier: 2.34.0
-        version: 2.34.0(bufferutil@4.2.0)(utf-8-validate@6.1.0)
+        specifier: 2.35.0
+        version: 2.35.0(bufferutil@4.2.0)(utf-8-validate@6.1.0)
       '@x402/express':
-        specifier: 2.34.0
-        version: 2.34.0(bufferutil@4.2.0)(express@5.3.0)(utf-8-validate@6.1.0)
+        specifier: 2.35.0
+        version: 2.35.0(bufferutil@4.2.0)(express@5.3.0)(utf-8-validate@6.1.0)
       '@x402/svm':
-        specifier: 2.34.0
-        version: 2.34.0(@solana/kit@8.7.0(bufferutil@4.2.0)(utf-8-validate@6.1.0))(@solana/sysvars@8.7.0)
+        specifier: 2.35.0
+        version: 2.35.0(@solana/kit@8.7.0(bufferutil@4.2.0)(utf-8-validate@6.1.0))(@solana/sysvars@8.7.0)
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -37,8 +37,8 @@ importers:
         specifier: ^21.0.4
         version: 21.0.4(bufferutil@4.2.0)(utf-8-validate@6.1.0)
       viem:
-        specifier: ^2.58.14
-        version: 2.58.14(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7)
+        specifier: ^2.58.15
+        version: 2.58.15(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7)
 
 packages:
 
@@ -712,26 +712,26 @@ packages:
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
-  '@x402/core@2.34.0':
-    resolution: {integrity: sha512-4cOv3NfmNOpiLVMY5H8EYPFOI6OXKds0DMZNlJX5jKkkO+352EoZjyUhsxMqTE0zXa5AQsFhby/a37o5gFJbtg==}
+  '@x402/core@2.35.0':
+    resolution: {integrity: sha512-fvA+vvC+1d5cFoWyq8L0ZFe7iO/jjsqC39u7oLRN2MXDVggoCzi1kOaKaMvjFMXUcxfctnqJb3LgwD4nblttCw==}
 
-  '@x402/evm@2.34.0':
-    resolution: {integrity: sha512-yzwV+88/pi1TLRkB9uzqaj3RFBwgbGbAxg3Eqe1tv13UBC9/c7qBcDQ5vX8XmyL22qhmtqrvgLiuzXgb4hEJ7w==}
+  '@x402/evm@2.35.0':
+    resolution: {integrity: sha512-ryfPRDbi2BnfaCrLJkT6wU2BoHfm49JbTZGFwumFUMQGwUSJ8zG4lfh7IZmybP+DQShyWqnKBPzSWXbE7H/p7w==}
 
-  '@x402/express@2.34.0':
-    resolution: {integrity: sha512-vC836pyplX1FFGkb3jNeNHx3eboy5Sh1bw055TGEB3TwvOjDrf9aiKCAhUXAHYPMhUZNDWPViLmy9FAzjgfIgw==}
+  '@x402/express@2.35.0':
+    resolution: {integrity: sha512-8fLxY823Wn1OykTtBbAKqhUFcKHIhH7ZVn/3y8pBWRB5/B3V+4Q8m1jm2wUVYUVvuNJaHGP4ctOqWQ5MyW8pyw==}
     peerDependencies:
-      '@x402/paywall': ^2.34.0
+      '@x402/paywall': ^2.35.0
       express: ^4.22.3 || ^5.3.0
     peerDependenciesMeta:
       '@x402/paywall':
         optional: true
 
-  '@x402/extensions@2.34.0':
-    resolution: {integrity: sha512-pNRYp9BYZtYblXpFKPRdk3K4zV3joNT/4wI2XVSvJsa+eVv9TXtMw7+WwK6Pk1IeqYx10QqxHn41B3xfu72Czg==}
+  '@x402/extensions@2.35.0':
+    resolution: {integrity: sha512-ZBVysmkUrKeDUSFmuJtl+zf2uzPCQ5ErQaKRty3BhkHeQMrZKvr9xnNTfLKv0GfoOQP15Q9FinDeYJ4cth/hLA==}
 
-  '@x402/svm@2.34.0':
-    resolution: {integrity: sha512-+oiwIMbODW8iQSeFGE+tLyn4Ih1c957uphaU+d6UgY+9FSSfuicZZ6bT1PrYrNvJygBBGnzmkOVc5GP+HyCsXQ==}
+  '@x402/svm@2.35.0':
+    resolution: {integrity: sha512-ubYyuzZWL9ULSNA41tS9P1baomc/pZNEVdOFvjUY4/1Vz1Ne0n9eSZSITozjg/uaNtN4wPCdnRoFuqaVIaWo4g==}
     peerDependencies:
       '@solana/kit': '>=8.0.0'
 
@@ -979,8 +979,8 @@ packages:
   once@1.4.0:
     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
 
-  ox@0.16.7:
-    resolution: {integrity: sha512-jBxtEv+XdXahtWG9J2Rb+kgqFixNY/d2WahAfOhqrMLQ59x9AazQkq8bsV3JbvY0YCiQIzHWiKS6pYn3tPKqyw==}
+  ox@0.16.9:
+    resolution: {integrity: sha512-uJ2EawUnUfoa3D1asTyMX3Q2lxyY8yn43Vxq6Ch1c46OUrgpRdQt109so/uIDA6uXJbcUPnHjx2A7W22mMBT9g==}
     peerDependencies:
       fastslhdsa: ^0.1.0
       typescript: '>=5.4.0'
@@ -1088,8 +1088,8 @@ packages:
     resolution: {integrity: sha512-BNGbWLfd0eUPabhkXUVm0j8uuvREyTh5ovRa/dyow/BqAbZJyC+5fU+IzQOzmAKzYqYRAISoRhdQr3eIZ/PXqg==}
     engines: {node: '>= 0.8'}
 
-  viem@2.58.14:
-    resolution: {integrity: sha512-yPGwlHuYBa1cSAURpQ8wIvShpCkp3fvpoOHqk+WmoeS0xopckS9Jzu2GnJGeirD9v/rFw8Aro+v73+msz4RlMA==}
+  viem@2.58.15:
+    resolution: {integrity: sha512-BJdchHq35RnEjJ6dkjzPQonh55do+Xa3GST77ZZKNhzuu6UEKAvir95ApNc94WQzJ8+Rv5KT6CeYWMcSkSXE4g==}
     peerDependencies:
       mppx: '>=0.17.0'
       typescript: '>=5.0.4'
@@ -1237,13 +1237,13 @@ snapshots:
 
   '@scure/bip32@1.7.0':
     dependencies:
-      '@noble/curves': 1.9.7
-      '@noble/hashes': 1.8.2
+      '@noble/curves': 1.9.1
+      '@noble/hashes': 1.8.0
       '@scure/base': 1.2.6
 
   '@scure/bip39@1.6.0':
     dependencies:
-      '@noble/hashes': 1.8.2
+      '@noble/hashes': 1.8.0
       '@scure/base': 1.2.6
 
   '@signinwithethereum/siwe-parser@4.2.1':
@@ -1251,11 +1251,11 @@ snapshots:
       '@noble/hashes': 1.8.2
       apg-js: 4.4.0
 
-  '@signinwithethereum/siwe@4.2.1(viem@2.58.14(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7))':
+  '@signinwithethereum/siwe@4.2.1(viem@2.58.15(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7))':
     dependencies:
       '@signinwithethereum/siwe-parser': 4.2.1
     optionalDependencies:
-      viem: 2.58.14(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7)
+      viem: 2.58.15(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7)
 
   '@solana-program/address-lookup-table@0.16.0(@solana/kit@8.7.0(bufferutil@4.2.0)(utf-8-validate@6.1.0))':
     dependencies:
@@ -1746,14 +1746,14 @@ snapshots:
     dependencies:
       '@types/node': 26.6.12
 
-  '@x402/core@2.34.0':
+  '@x402/core@2.35.0':
     dependencies:
       zod: 4.6.7
 
-  '@x402/evm@2.34.0(bufferutil@4.2.0)(utf-8-validate@6.1.0)':
+  '@x402/evm@2.35.0(bufferutil@4.2.0)(utf-8-validate@6.1.0)':
     dependencies:
-      '@x402/core': 2.34.0
-      viem: 2.58.14(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7)
+      '@x402/core': 2.35.0
+      viem: 2.58.15(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
@@ -1762,10 +1762,10 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@x402/express@2.34.0(bufferutil@4.2.0)(express@5.3.0)(utf-8-validate@6.1.0)':
+  '@x402/express@2.35.0(bufferutil@4.2.0)(express@5.3.0)(utf-8-validate@6.1.0)':
     dependencies:
-      '@x402/core': 2.34.0
-      '@x402/extensions': 2.34.0(bufferutil@4.2.0)(utf-8-validate@6.1.0)
+      '@x402/core': 2.35.0
+      '@x402/extensions': 2.35.0(bufferutil@4.2.0)(utf-8-validate@6.1.0)
       express: 5.3.0
     transitivePeerDependencies:
       - bufferutil
@@ -1775,16 +1775,16 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@x402/extensions@2.34.0(bufferutil@4.2.0)(utf-8-validate@6.1.0)':
+  '@x402/extensions@2.35.0(bufferutil@4.2.0)(utf-8-validate@6.1.0)':
     dependencies:
       '@noble/curves': 1.9.7
       '@scure/base': 1.2.6
-      '@signinwithethereum/siwe': 4.2.1(viem@2.58.14(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7))
-      '@x402/core': 2.34.0
+      '@signinwithethereum/siwe': 4.2.1(viem@2.58.15(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7))
+      '@x402/core': 2.35.0
       ajv: 8.20.0
       jose: 5.10.0
       tweetnacl: 1.0.3
-      viem: 2.58.14(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7)
+      viem: 2.58.15(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
@@ -1794,7 +1794,7 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@x402/svm@2.34.0(@solana/kit@8.7.0(bufferutil@4.2.0)(utf-8-validate@6.1.0))(@solana/sysvars@8.7.0)':
+  '@x402/svm@2.35.0(@solana/kit@8.7.0(bufferutil@4.2.0)(utf-8-validate@6.1.0))(@solana/sysvars@8.7.0)':
     dependencies:
       '@noble/hashes': 1.8.2
       '@solana-program/compute-budget': 0.18.1(@solana/kit@8.7.0(bufferutil@4.2.0)(utf-8-validate@6.1.0))
@@ -1802,7 +1802,7 @@ snapshots:
       '@solana-program/token-2022': 0.16.1(@solana/kit@8.7.0(bufferutil@4.2.0)(utf-8-validate@6.1.0))(@solana/sysvars@8.7.0)
       '@solana/kit': 8.7.0(bufferutil@4.2.0)(utf-8-validate@6.1.0)
       '@solana/program-client-core': 8.7.0
-      '@x402/core': 2.34.0
+      '@x402/core': 2.35.0
     transitivePeerDependencies:
       - '@solana/sysvars'
       - '@solana/zk-sdk'
@@ -2085,12 +2085,12 @@ snapshots:
     dependencies:
       wrappy: 1.0.2
 
-  ox@0.16.7(zod@4.6.7):
+  ox@0.16.9(zod@4.6.7):
     dependencies:
       '@adraffy/ens-normalize': 1.11.1
       '@noble/ciphers': 1.3.0
       '@noble/curves': 1.9.1
-      '@noble/hashes': 1.8.2
+      '@noble/hashes': 1.8.0
       '@noble/post-quantum': 0.4.1
       '@scure/bip32': 1.7.0
       '@scure/bip39': 1.6.0
@@ -2218,7 +2218,7 @@ snapshots:
 
   vary@1.1.2: {}
 
-  viem@2.58.14(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7):
+  viem@2.58.15(bufferutil@4.2.0)(utf-8-validate@6.1.0)(zod@4.6.7):
     dependencies:
       '@noble/curves': 1.9.1
       '@noble/hashes': 1.8.0
@@ -2226,7 +2226,7 @@ snapshots:
       '@scure/bip39': 1.6.0
       abitype: 1.2.3(zod@4.6.7)
       isows: 1.0.7(ws@8.23.1(bufferutil@4.2.0)(utf-8-validate@6.1.0))
-      ox: 0.16.7(zod@4.6.7)
+      ox: 0.16.9(zod@4.6.7)
       ws: 8.23.1(bufferutil@4.2.0)(utf-8-validate@6.1.0)
     transitivePeerDependencies:
       - bufferutil
